@@ -174,6 +174,7 @@ function goLive() {
 
 // --- Shared state over a WebSocket; the server sends the full state on every change. ---
 const nowEl = document.getElementById("now");
+const nowCreditsEl = document.getElementById("now-credits");
 const queueEl = document.getElementById("queue");
 const errorEl = document.getElementById("error");
 const wsStatus = document.getElementById("ws-status");
@@ -318,9 +319,16 @@ trackProgress.addEventListener("change", () => {
   }
 });
 
+function renderCredits(element, entry) {
+  const credits = [entry?.artists?.join(", "), entry?.album].filter(Boolean).join(" · ");
+  element.textContent = credits;
+  element.hidden = !credits;
+}
+
 function render(state) {
   const current = state.currentIndex == null ? null : state.queue[state.currentIndex];
   nowEl.textContent = current ? current.title : "Nothing";
+  renderCredits(nowCreditsEl, current);
   // Pause is heard instantly by muting (never pausing: a locked phone would drop the audio
   // session); resuming skips the buffered silence, a jump mutes until the new Song.
   const resumed = state.playing && !playing;
@@ -361,10 +369,13 @@ function render(state) {
       const title = document.createElement("span");
       title.className = "title";
       title.textContent = entry.title;
+      const credits = document.createElement("span");
+      credits.className = "credits";
+      renderCredits(credits, entry);
       const meta = document.createElement("span");
       meta.className = "meta";
       meta.textContent = [formatDuration(entry.duration), entry.status].filter(Boolean).join(" · ");
-      li.append(title, meta);
+      li.append(title, credits, meta);
       return li;
     }),
   );

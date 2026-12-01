@@ -49,6 +49,11 @@ struct SavedEntry {
     title: String,
     /// Length in seconds; `None` until known.
     duration: Option<f64>,
+    /// Artists credited for the Song.
+    #[serde(default)]
+    artists: Vec<String>,
+    /// The Song's Album, if known.
+    album: Option<String>,
     /// The downloaded audio; `None` until ready.
     file: Option<PathBuf>,
 }
@@ -61,6 +66,8 @@ impl From<&State> for Saved {
             video_id: e.video_id.clone(),
             title: e.title.clone(),
             duration: e.duration,
+            artists: e.artists.clone(),
+            album: e.album.clone(),
             file: e.file.clone(),
         });
         Saved {
@@ -85,6 +92,8 @@ impl Saved {
                 video_id: e.video_id,
                 title: e.title,
                 duration: e.duration,
+                artists: e.artists,
+                album: e.album,
                 status: match file {
                     Some(_) => Status::Ready,
                     None => Status::Pending,
@@ -231,6 +240,8 @@ mod tests {
             "{state:?}"
         );
         assert_eq!(state.queue[0].file.as_deref(), Some(Path::new("here.webm")));
+        assert!(state.queue[0].artists.is_empty());
+        assert_eq!(state.queue[0].album, None);
         assert_eq!(state.queue[1].file, None);
         assert_eq!(state.current_index, Some(1));
         assert!(!state.playing);

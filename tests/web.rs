@@ -351,6 +351,16 @@ async fn the_loop_button_cycles_through_shared_modes() {
 async fn pasted_links_show_in_the_queue() {
     let (_bt, _ws, mut chrome) = listening("").await;
     let wait = Duration::from_secs(15);
+    chrome
+        .until(
+            "credits on the current song and in the queue",
+            wait,
+            "nowCreditsEl.textContent === 'First Artist, Second Artist · An Album' \
+             && !nowCreditsEl.hidden \
+             && queueEl.children[0].querySelector('.credits').textContent === nowCreditsEl.textContent \
+             && queueEl.children[1].querySelector('.credits').textContent === 'Example Channel'",
+        )
+        .await;
     // One upcoming Entry: nothing to shuffle.
     assert_eq!(chrome.eval("shuffleBtn.disabled").await, json!(true));
     chrome
@@ -361,7 +371,8 @@ async fn pasted_links_show_in_the_queue() {
             "the new Entry",
             wait,
             "queueEl.children.length === 3 && queueEl.lastChild.classList.contains('status-ready') \
-             && queueEl.lastChild.textContent.includes('Song ccccccccccc')",
+             && queueEl.lastChild.textContent.includes('Song ccccccccccc') \
+             && queueEl.lastChild.querySelector('.credits').hidden",
         )
         .await;
     assert_eq!(chrome.eval("shuffleBtn.disabled").await, json!(false));

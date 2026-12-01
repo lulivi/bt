@@ -30,7 +30,12 @@ fi
 
 seconds=${FAKE_YTDLP_SECONDS:-2}
 if [ "$mode" = metadata ]; then
-  printf '{"id": "%s", "title": "Song %s", "duration": %s}\n' "$id" "$id" "$seconds"
+  case "$id" in
+    aaaaaaaaaaa) credits=', "artists": ["First Artist", "Second Artist"], "album": "An Album"';;
+    bbbbbbbbbbb) credits=', "channel": "Example Channel - Topic"';;
+    *) credits='';;
+  esac
+  printf '{"id": "%s", "title": "Song %s", "duration": %s%s}\n' "$id" "$id" "$seconds" "$credits"
   exit 0
 fi
 

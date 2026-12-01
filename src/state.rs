@@ -129,6 +129,10 @@ pub struct Entry {
     pub title: String,
     /// Length in seconds; `None` until known.
     pub duration: Option<f64>,
+    /// Artists credited for the Song.
+    pub artists: Vec<String>,
+    /// The Song's Album, if known.
+    pub album: Option<String>,
     /// How far it is from being playable.
     pub status: Status,
     /// The audio to play, once ready; never sent to Listeners.
@@ -330,6 +334,8 @@ impl Actor {
             title: video_id.clone(),
             video_id,
             duration: None,
+            artists: Vec::new(),
+            album: None,
             status: Status::Pending,
             file: None,
         });
@@ -353,6 +359,8 @@ impl Actor {
             Fetched::Metadata(_, meta) => {
                 entry.title = meta.title;
                 entry.duration = meta.duration;
+                entry.artists = meta.artists;
+                entry.album = meta.album;
             }
             Fetched::Downloading(_) => entry.status = Status::Downloading,
             Fetched::Done(_, Ok(file)) => {
@@ -571,6 +579,8 @@ mod tests {
                 video_id: "aaaaaaaaaaa".into(),
                 title: "A Song".into(),
                 duration: None,
+                artists: Vec::new(),
+                album: None,
                 status: Status::Pending,
                 file: None,
             })

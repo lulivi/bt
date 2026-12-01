@@ -59,6 +59,10 @@ pub struct Metadata {
     pub title: String,
     /// Length in seconds, if yt-dlp reports it.
     pub duration: Option<f64>,
+    /// The Song's credited Artists, or the publishing channel when none are named.
+    pub artists: Vec<String>,
+    /// The Album, if yt-dlp reports it.
+    pub album: Option<String>,
 }
 
 /// Fetches a Song's metadata: `yt-dlp -J --no-playlist -- <id>`.
@@ -67,16 +71,38 @@ pub struct Metadata {
 ///
 /// Fails if yt-dlp does, or its output can't be parsed.
 pub async fn metadata(ytdlp: &str, id: &str) -> anyhow::Result<Metadata> {
+    let out = run(Command::new(ytdlp).args(["-J", "--no-playlist", "--", id])).await?;
+    parse_metadata(&out).context("parsing yt-dlp metadata")
+}
+
+/// Reads the Song's metadata from yt-dlp's JSON output.
+fn parse_metadata(json: &[u8]) -> serde_json::Result<Metadata> {
     #[derive(Deserialize)]
     struct Info {
         title: String,
         duration: Option<f64>,
+        artists: Option<Vec<String>>,
+        album: Option<String>,
+        channel: Option<String>,
     }
-    let out = run(Command::new(ytdlp).args(["-J", "--no-playlist", "--", id])).await?;
-    let info: Info = serde_json::from_slice(&out).context("parsing yt-dlp metadata")?;
+
+    let info: Info = serde_json::from_slice(json)?;
+    let mut artists = info.artists.unwrap_or_default();
+    artists.retain(|name| !name.trim().is_empty());
+    if artists.is_empty()
+        && let Some(channel) = info.channel.as_deref().map(str::trim)
+    {
+        let name = channel.strip_suffix(" - Topic").unwrap_or(channel).trim();
+        if !name.is_empty() {
+            artists.push(name.to_owned());
+        }
+    }
+
     Ok(Metadata {
         title: info.title,
         duration: info.duration,
+        artists,
+        album: info.album.filter(|name| !name.trim().is_empty()),
     })
 }
 
@@ -126,9 +152,42 @@ async fn run(cmd: &mut Command) -> anyhow::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::video_id;
+    use super::{parse_metadata, video_id};
 
     const ID: &str = "dQw4w9WgXcQ";
+
+    #[test]
+    fn keeps_credited_artists_and_album() {
+        let metadata = parse_metadata(
+            br#"{"title":"Song","track":"Track","duration":12,
+                 "artists":["First Artist","Second Artist"],"album":"An Album","channel":"A Label"}"#,
+        )
+        .unwrap();
+        assert_eq!(metadata.title, "Song");
+        assert_eq!(metadata.duration, Some(12.0));
+        assert_eq!(metadata.artists, ["First Artist", "Second Artist"]);
+        assert_eq!(metadata.album.as_deref(), Some("An Album"));
+    }
+
+    #[test]
+    fn falls_back_to_the_channel_without_the_topic_suffix() {
+        for json in [
+            br#"{"title":"Song","channel":"An Artist - Topic"}"#.as_slice(),
+            br#"{"title":"Song","artists":[],"album":null,"channel":"An Artist"}"#,
+            br#"{"title":"Song","artists":null,"album":"","channel":"An Artist"}"#,
+        ] {
+            let metadata = parse_metadata(json).unwrap();
+            assert_eq!(metadata.artists, ["An Artist"]);
+            assert_eq!(metadata.album, None);
+        }
+    }
+
+    #[test]
+    fn artist_and_album_can_both_be_missing() {
+        let metadata = parse_metadata(br#"{"title":"Song"}"#).unwrap();
+        assert!(metadata.artists.is_empty());
+        assert_eq!(metadata.album, None);
+    }
 
     #[test]
     fn accepts_video_links() {
