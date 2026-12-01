@@ -34,7 +34,7 @@ pub struct State {
     pub position_sec: f64,
     /// Server stream time at which `position_sec` was sampled.
     pub at: f64,
-    /// Stream time of the last next/prev/seek.
+    /// Stream time of the last Jump.
     ///
     /// Clients mute their buffered (old) audio until their
     /// playback reaches it, so the change is heard cleanly and in sync.
@@ -107,6 +107,23 @@ impl State {
         self.current_index = Some(current);
     }
 
+    /// Removes the Entry with `uid`, updating the Current entry's index.
+    ///
+    /// Returns whether the Current entry was removed and its decoder needs replacing.
+    fn remove(&mut self, uid: Uuid) -> bool {
+        let Some(index) = self.queue.iter().position(|entry| entry.uid == uid) else {
+            return false;
+        };
+        let removed_current = self.current_index == Some(index);
+        if removed_current {
+            let target = after(&ready(&self.queue), index, self.r#loop == LoopMode::Queue);
+            self.current_index = target.filter(|&i| i != index);
+        }
+        self.queue.remove(index);
+        self.current_index = self.current_index.map(|i| i - usize::from(i > index));
+        removed_current
+    }
+
     /// Changes the order of the Entries after the Current entry when at least two remain.
     fn shuffle_upcoming(&mut self, rng: &mut impl rand::Rng) {
         let Some(current) = self.current_index else {
@@ -173,6 +190,8 @@ pub enum Status {
 pub enum Command {
     /// Append a Song; the ID is already validated.
     Add(String),
+    /// Remove an Entry by its uid.
+    Remove(Uuid),
     /// Resume the Current entry where it was.
     Play,
     /// Broadcast silence until `Play`.
@@ -247,6 +266,12 @@ pub fn spawn(
                     Command::Add(video_id) => {
                         let uid = actor.add(video_id.clone());
                         _ = job_tx.send((uid, video_id));
+                    }
+                    Command::Remove(uid) => {
+                        if actor.state.remove(uid) {
+                            actor.load(actor.state.current_index);
+                            actor.state.jump_at = Some(actor.clock.now());
+                        }
                     }
                     Command::Play => actor.set_playing(true),
                     Command::Pause => actor.set_playing(false),
@@ -626,6 +651,22 @@ mod tests {
     }
 
     #[test]
+    fn removing_before_at_or_after_the_current_entry_updates_its_index() {
+        for (removed, index, current) in [(0, 1, 2), (2, 3, 4), (4, 2, 2)] {
+            let mut state = queue_state(Some(2));
+            for i in [0, 2, 4] {
+                state.queue[i].status = Status::Ready;
+            }
+            let uid = Uuid::from_u128(removed);
+            assert_eq!(state.remove(uid), removed == 2);
+            assert_eq!(state.queue.len(), 5);
+            assert!(state.queue.iter().all(|entry| entry.uid != uid));
+            assert_eq!(state.current_index, Some(index));
+            assert_eq!(state.queue[index].uid, Uuid::from_u128(current));
+        }
+    }
+
+    #[test]
     fn play_next_ignores_requests_that_cannot_reorder_the_queue() {
         for (current, uid) in [(None, 0), (Some(1), 1), (Some(1), 2), (Some(1), 6)] {
             let original = queue_state(current);
@@ -633,6 +674,32 @@ mod tests {
             state.play_next(Uuid::from_u128(uid));
             assert_eq!(state, original);
         }
+    }
+
+    #[test]
+    fn removing_the_last_current_entry_only_wraps_in_queue_loop() {
+        for (mode, expected) in [
+            (LoopMode::Off, None),
+            (LoopMode::Queue, Some(0)),
+            (LoopMode::Song, None),
+        ] {
+            let mut state = queue_state(Some(5));
+            state.queue[0].status = Status::Ready;
+            state.queue[5].status = Status::Ready;
+            state.r#loop = mode;
+            assert!(state.remove(Uuid::from_u128(5)));
+            assert_eq!(state.current_index, expected);
+        }
+
+        let mut state = queue_state(Some(0));
+        state.queue.truncate(1);
+        state.queue[0].status = Status::Ready;
+        state.r#loop = LoopMode::Queue;
+        let uid = state.queue[0].uid;
+        assert!(state.remove(uid));
+        assert!(state.queue.is_empty());
+        assert_eq!(state.current_index, None);
+        assert!(!state.remove(uid));
     }
 
     #[test]

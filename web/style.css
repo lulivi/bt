@@ -50,6 +50,13 @@ input {
 #queue li {
   padding: 0.25rem 0;
 }
+#queue .entry {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
 #queue .title {
   display: block;
 }

@@ -33,7 +33,7 @@ The person who runs bt on a host and sets its configuration; not necessarily a L
 _Avoid_: Admin, owner
 
 **Jump**:
-The Radio moving to another Song or another place in the Current entry on a Listener's request (next, prev, seek); pausing and resuming are not Jumps.
+A Listener's action that moves the Radio to another Song, to another place in the Current entry, or to silence. Next, prev, seek, and removing the Current entry can cause a Jump.
 _Avoid_: Skip
 
 **Access link**:

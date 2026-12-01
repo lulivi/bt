@@ -220,6 +220,11 @@ enum ClientMsg {
         /// The link as pasted, not yet validated.
         url: String,
     },
+    /// Remove an Entry from the Queue.
+    Remove {
+        /// The Entry to remove.
+        uid: uuid::Uuid,
+    },
     /// Resume the Radio.
     Play,
     /// Silence the Radio.
@@ -337,6 +342,7 @@ async fn handle(app: &App, adds: &Mutex<AddLimit>, text: &str) -> Result<(), &'s
             }
             state::Command::Add(id)
         }
+        ClientMsg::Remove { uid } => state::Command::Remove(uid),
         ClientMsg::Play => state::Command::Play,
         ClientMsg::Pause => state::Command::Pause,
         ClientMsg::Next => state::Command::Next,

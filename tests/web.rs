@@ -374,26 +374,26 @@ async fn play_next_is_available_for_entries_that_can_move() {
     assert_eq!(
         chrome
             .eval(
-                "[...queueEl.children].map(row => row.querySelector('button')?.textContent ?? null)"
+                "[...queueEl.children].map(row => row.querySelector('button.play-next')?.textContent ?? null)"
             )
             .await,
         json!([null, null, "Play next"]),
     );
     chrome
-        .eval("queueEl.children[2].querySelector('button').click()")
+        .eval("queueEl.children[2].querySelector('button.play-next').click()")
         .await;
     chrome
         .until(
             "the moved entry next",
             wait,
             "queueEl.children[1].querySelector('.title').textContent === 'Song ccccccccccc' \
-             && !queueEl.children[1].querySelector('button')",
+             && !queueEl.children[1].querySelector('button.play-next')",
         )
         .await;
 }
 
 #[tokio::test]
-async fn pasted_links_show_in_the_queue() {
+async fn entries_can_be_added_and_removed_from_the_page() {
     let (_bt, _ws, mut chrome) = listening("").await;
     let wait = Duration::from_secs(15);
     // One upcoming Entry: nothing to shuffle.
@@ -417,4 +417,15 @@ async fn pasted_links_show_in_the_queue() {
         .until("the error", wait, "errorEl.textContent !== ''")
         .await;
     assert_eq!(chrome.eval("queueEl.children.length").await, json!(3));
+    chrome
+        .eval("const remove = queueEl.lastChild.querySelector('button.remove'); remove.focus(); remove.click()")
+        .await;
+    chrome
+        .until(
+            "the entry removed and focus on the previous entry",
+            wait,
+            "queueEl.children.length === 2 && document.activeElement === queueEl.lastChild.querySelector('button.remove')",
+        )
+        .await;
+    assert_eq!(chrome.eval("shuffleBtn.disabled").await, json!(true));
 }
