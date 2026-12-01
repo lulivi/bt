@@ -174,9 +174,9 @@ async fn stop_signal() -> anyhow::Result<&'static str> {
 
 /// The Content Security Policy of every response.
 ///
-/// Only bt's own files load; `blob:` media is the MediaSource the page plays on phones, and no
-/// other site may frame the page.
-const CSP: &str = "default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'";
+/// Only bt's own files load, plus YouTube's thumbnails as the lock screen's artwork; `blob:`
+/// media is the MediaSource the page plays on phones, and no other site may frame the page.
+const CSP: &str = "default-src 'self'; img-src 'self' https://i.ytimg.com; media-src 'self' blob:; frame-ancestors 'none'";
 
 /// Adds the security headers to `res`; the outermost layer, so even refusals get them.
 async fn security_headers(mut res: Response) -> Response {

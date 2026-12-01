@@ -665,7 +665,7 @@ fn every_response_has_the_security_headers() {
     ] {
         let (head, _) = get_with(&bt.addr, &path, &headers, 0);
         for want in [
-            "content-security-policy: default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'",
+            "content-security-policy: default-src 'self'; img-src 'self' https://i.ytimg.com; media-src 'self' blob:; frame-ancestors 'none'",
             "x-content-type-options: nosniff",
             "referrer-policy: no-referrer",
         ] {

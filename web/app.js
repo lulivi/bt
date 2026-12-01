@@ -327,6 +327,7 @@ function renderCredits(element, entry) {
 
 function render(state) {
   const current = state.currentIndex == null ? null : state.queue[state.currentIndex];
+  currentEntry = current;
   nowEl.textContent = current ? current.title : "Nothing";
   renderCredits(nowCreditsEl, current);
   // Pause is heard instantly by muting (never pausing: a locked phone would drop the audio
@@ -338,6 +339,7 @@ function render(state) {
   if (jumped && wantAudio) jumpTo(state.jumpAt);
   else if (resumed) goLive();
   applyMute();
+  renderMedia();
   toggleBtn.textContent = playing ? "⏸" : "▶";
   toggleBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
   loopBtn.dataset.mode = state.loop;
@@ -437,6 +439,85 @@ document.getElementById("prev").addEventListener("click", () => send({ type: "pr
 document.getElementById("next").addEventListener("click", () => send({ type: "next" }));
 loopBtn.addEventListener("click", () => send({ type: "cycleLoop" }));
 shuffleBtn.addEventListener("click", () => send({ type: "shuffle" }));
+
+// --- Lock screen: the phone's media controls (lock screen, notification, headset buttons) show
+// the Current entry and control the Radio for everyone. They send over HTTP, since a locked
+// phone's WebSocket may be asleep, and never pause the local <audio>. ---
+const media = navigator.mediaSession; // only in a secure context (HTTPS or localhost)
+let currentEntry = null;
+let mediaKey = null;
+
+/** Shows the Current entry and whether the Radio plays on the phone's media controls. */
+function renderMedia() {
+  if (!media) return;
+  const entry = currentEntry;
+  const meta = entry
+    ? {
+        title: entry.title,
+        artist: entry.artists?.join(", ") ?? "",
+        album: entry.album ?? "",
+        artwork: [
+          {
+            src: "https://i.ytimg.com/vi/" + entry.videoId + "/hqdefault.jpg",
+            sizes: "480x360",
+            type: "image/jpeg",
+          },
+        ],
+      }
+    : { title: "Nothing" };
+  // Only on a change: the phone fetches the artwork again on every new MediaMetadata.
+  const key = JSON.stringify(meta);
+  if (key !== mediaKey) {
+    mediaKey = key;
+    media.metadata = new MediaMetadata(meta);
+  }
+  media.playbackState = playing && entry ? "playing" : "paused";
+}
+
+/** Sends `msg` over HTTP; if it fails, shows why and runs `undo`. */
+async function post(msg, undo) {
+  try {
+    const res = await fetch("/api/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(msg),
+    });
+    if (res.ok) return;
+    errorEl.textContent = await res.text();
+  } catch {
+    errorEl.textContent = "Could not reach bt";
+  }
+  undo?.();
+}
+
+const mediaHandlers = {
+  play: () => {
+    // The phone may have paused <audio> itself (a call): hearing the Radio again needs it.
+    if (wantAudio && audio.paused) audio.play().catch(() => {});
+    post({ type: "play" });
+  },
+  pause: () => {
+    // Like the pause button: go quiet and show it now, not when the State comes back.
+    audio.muted = true;
+    media.playbackState = "paused";
+    post({ type: "pause" }, () => {
+      applyMute();
+      renderMedia();
+    });
+  },
+  nexttrack: () => post({ type: "next" }),
+  previoustrack: () => post({ type: "prev" }),
+  // Without these, iPhones show ±15 s buttons instead of previous and next.
+  seekbackward: null,
+  seekforward: null,
+};
+for (const [action, handler] of Object.entries(media ? mediaHandlers : {})) {
+  try {
+    media.setActionHandler(action, handler);
+  } catch {
+    // This browser doesn't know the action.
+  }
+}
 
 // A phone coming back from a locked screen: reconnect now instead of waiting for backoff.
 document.addEventListener("visibilitychange", () => {

@@ -475,3 +475,71 @@ async fn entries_can_be_added_and_removed_from_the_page() {
         .await;
     assert_eq!(chrome.eval("shuffleBtn.disabled").await, json!(true));
 }
+
+/// Runs before the page: records the Media Session handlers the page sets in `handlers`.
+const CAPTURE_MEDIA_HANDLERS: &str = "window.handlers = {}; \
+    const setHandler = MediaSession.prototype.setActionHandler; \
+    MediaSession.prototype.setActionHandler = function (action, handler) { \
+      handlers[action] = handler; return setHandler.call(this, action, handler); };";
+
+#[tokio::test]
+async fn lock_screen_controls_show_the_song_and_control_the_radio() {
+    let (_bt, mut ws, mut chrome) = listening(CAPTURE_MEDIA_HANDLERS).await;
+    let wait = Duration::from_secs(5);
+    chrome
+        .until(
+            "the current song on the lock screen",
+            wait,
+            "const m = navigator.mediaSession.metadata; \
+             m.title === 'Song aaaaaaaaaaa' && m.artist === 'First Artist, Second Artist' \
+             && m.album === 'An Album' \
+             && m.artwork[0].src === 'https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg' \
+             && navigator.mediaSession.playbackState === 'playing'",
+        )
+        .await;
+    assert_eq!(
+        chrome
+            .eval("handlers.seekbackward === null && handlers.seekforward === null")
+            .await,
+        json!(true)
+    );
+    // Quiet and shown as paused at once; the local <audio> keeps playing the silence.
+    assert_eq!(
+        chrome
+            .eval(
+                "handlers.pause(); audio.muted && navigator.mediaSession.playbackState === 'paused'"
+            )
+            .await,
+        json!(true)
+    );
+    ws.until("paused", |s| s["playing"] == false).await;
+    chrome.until("the page to see it", wait, "!playing").await;
+    assert_eq!(chrome.eval("audio.paused").await, json!(false));
+    chrome.eval("handlers.nexttrack()").await;
+    ws.until("the next song", |s| s["currentIndex"] == 1).await;
+    chrome.eval("handlers.play()").await;
+    ws.until("playing", |s| s["playing"] == true).await;
+    chrome
+        .until(
+            "the next song playing on the lock screen",
+            wait,
+            "navigator.mediaSession.metadata.title === 'Song bbbbbbbbbbb' \
+             && navigator.mediaSession.playbackState === 'playing' && !audio.muted",
+        )
+        .await;
+    chrome.eval("handlers.previoustrack()").await;
+    ws.until("back to the first song", |s| s["currentIndex"] == 0)
+        .await;
+    // A pause that never reaches bt is undone.
+    chrome
+        .eval("window.fetch = () => Promise.reject(new TypeError()); handlers.pause()")
+        .await;
+    chrome
+        .until(
+            "the pause to be undone",
+            wait,
+            "!audio.muted && navigator.mediaSession.playbackState === 'playing' \
+             && errorEl.textContent === 'Could not reach bt'",
+        )
+        .await;
+}
