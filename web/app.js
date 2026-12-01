@@ -96,11 +96,25 @@ function scheduleReconnect() {
   backoff = Math.min(backoff * 2, 30000);
 }
 
-connectBtn.addEventListener("click", () => {
+/** Tunes this Listener in: plays the Radio from the live moment. */
+function tuneIn(fresh) {
   wantAudio = true;
   connectBtn.hidden = true;
-  startStream(false);
-});
+  startStream(fresh);
+}
+
+/** Tunes this Listener out: stops playing and fetching the Radio, for this Listener only. */
+function tuneOut() {
+  wantAudio = false;
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  feed?.abort();
+  audio.pause();
+  audioStatus.textContent = "";
+  connectBtn.hidden = false;
+}
+
+connectBtn.addEventListener("click", () => tuneIn(false));
 
 audio.addEventListener("error", scheduleReconnect);
 audio.addEventListener("playing", () => {
@@ -442,13 +456,14 @@ loopBtn.addEventListener("click", () => send({ type: "cycleLoop" }));
 shuffleBtn.addEventListener("click", () => send({ type: "shuffle" }));
 
 // --- Lock screen: the phone's media controls (lock screen, notification, headset buttons) show
-// the Current entry and control the Radio for everyone. They send over HTTP, since a locked
-// phone's WebSocket may be asleep, and never pause the local <audio>. ---
+// the Current entry. Pause and play tune this Listener out and back in; the rest control the
+// Radio for everyone, over HTTP, since a locked phone's WebSocket may be asleep. The phone shows
+// play or pause from whether <audio> plays, so the page never sets playbackState. ---
 const media = navigator.mediaSession; // only in a secure context (HTTPS or localhost)
 let currentEntry = null;
 let mediaKey = null;
 
-/** Shows the Current entry and whether the Radio plays on the phone's media controls. */
+/** Shows the Current entry on the phone's media controls. */
 function renderMedia() {
   if (!media) return;
   const entry = currentEntry;
@@ -472,16 +487,17 @@ function renderMedia() {
     mediaKey = key;
     media.metadata = new MediaMetadata(meta);
   }
-  media.playbackState = playing && entry ? "playing" : "paused";
 }
 
-/** Shows the Current entry's position on the phone's media controls, or none if unknown. */
+/**
+ * Shows the Current entry's position on the phone's media controls, or none if it is unknown or
+ * the Radio is paused: a tuned-in phone plays the silence, so it would move the position on.
+ */
 function renderMediaPosition() {
   if (!media?.setPositionState) return;
-  if (progressSample?.duration == null) return media.setPositionState();
+  if (progressSample?.duration == null || !playing) return media.setPositionState();
   const { positionSec, at, duration } = progressSample;
-  // The phone moves the position on by itself while playbackState is "playing".
-  const elapsed = playing ? Math.max(0, performance.now() / 1000 + clockOffset - at) : 0;
+  const elapsed = Math.max(0, performance.now() / 1000 + clockOffset - at);
   media.setPositionState({
     duration,
     playbackRate: 1,
@@ -489,8 +505,8 @@ function renderMediaPosition() {
   });
 }
 
-/** Sends `msg` over HTTP; if it fails, shows why and runs `undo`. */
-async function post(msg, undo) {
+/** Sends `msg` over HTTP; if it fails, shows why. */
+async function post(msg) {
   try {
     const res = await fetch("/api/cmd", {
       method: "POST",
@@ -505,24 +521,17 @@ async function post(msg, undo) {
   } catch {
     errorEl.textContent = "Could not reach bt";
   }
-  undo?.();
 }
 
 const mediaHandlers = {
+  // Also after the phone paused <audio> itself (a call).
   play: () => {
-    // The phone may have paused <audio> itself (a call): hearing the Radio again needs it.
-    if (wantAudio && audio.paused) audio.play().catch(() => {});
-    post({ type: "play" });
+    if (!wantAudio || audio.paused) {
+      tuneIn(true);
+      renderMediaPosition();
+    }
   },
-  pause: () => {
-    // Like the pause button: go quiet and show it now, not when the State comes back.
-    audio.muted = true;
-    media.playbackState = "paused";
-    post({ type: "pause" }, () => {
-      applyMute();
-      renderMedia();
-    });
-  },
+  pause: tuneOut,
   nexttrack: () => post({ type: "next" }),
   previoustrack: () => post({ type: "prev" }),
   seekto: (details) => post({ type: "seek", positionSec: details.seekTime }),

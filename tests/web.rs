@@ -487,7 +487,7 @@ const CAPTURE_MEDIA_HANDLERS: &str = "window.handlers = {}; window.position = un
       position = state; return setPosition.call(this, state); };";
 
 #[tokio::test]
-async fn lock_screen_controls_show_the_song_and_control_the_radio() {
+async fn lock_screen_controls_show_the_song_tune_out_and_control_the_radio() {
     let (_bt, mut ws, mut chrome) = listening(CAPTURE_MEDIA_HANDLERS).await;
     let wait = Duration::from_secs(5);
     chrome
@@ -497,8 +497,7 @@ async fn lock_screen_controls_show_the_song_and_control_the_radio() {
             "const m = navigator.mediaSession.metadata; \
              m.title === 'Song aaaaaaaaaaa' && m.artist === 'First Artist, Second Artist' \
              && m.album === 'An Album' \
-             && m.artwork[0].src === 'https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg' \
-             && navigator.mediaSession.playbackState === 'playing'",
+             && m.artwork[0].src === 'https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg'",
         )
         .await;
     assert_eq!(
@@ -507,43 +506,48 @@ async fn lock_screen_controls_show_the_song_and_control_the_radio() {
             .await,
         json!(true)
     );
-    // Quiet and shown as paused at once; the local <audio> keeps playing the silence.
+    // Pause tunes this Listener out, for them only: the phone then shows play.
     assert_eq!(
         chrome
-            .eval(
-                "handlers.pause(); audio.muted && navigator.mediaSession.playbackState === 'paused'"
-            )
+            .eval("handlers.pause(); audio.paused && !wantAudio && !connectBtn.hidden")
             .await,
         json!(true)
     );
-    ws.until("paused", |s| s["playing"] == false).await;
-    chrome.until("the page to see it", wait, "!playing").await;
-    assert_eq!(chrome.eval("audio.paused").await, json!(false));
+    // Tuned out, the other controls still work for everyone, and the Radio never paused.
     chrome.eval("handlers.nexttrack()").await;
-    ws.until("the next song", |s| s["currentIndex"] == 1).await;
-    chrome.eval("handlers.play()").await;
-    ws.until("playing", |s| s["playing"] == true).await;
+    let state = ws.until("the next song", |s| s["currentIndex"] == 1).await;
+    assert_eq!(state["playing"], true);
     chrome
         .until(
-            "the next song playing on the lock screen",
+            "the next song on the lock screen, still tuned out",
             wait,
-            "navigator.mediaSession.metadata.title === 'Song bbbbbbbbbbb' \
-             && navigator.mediaSession.playbackState === 'playing' && !audio.muted",
+            "navigator.mediaSession.metadata.title === 'Song bbbbbbbbbbb' && audio.paused",
+        )
+        .await;
+    // Play tunes back in at the live moment.
+    let jump_at = state["jumpAt"].as_f64().unwrap();
+    chrome.eval("handlers.play()").await;
+    chrome
+        .until(
+            "tuned in again, live",
+            Duration::from_secs(15),
+            &format!(
+                "!audio.paused && connectBtn.hidden && !audio.muted && hearing() >= {jump_at}"
+            ),
         )
         .await;
     chrome.eval("handlers.previoustrack()").await;
     ws.until("back to the first song", |s| s["currentIndex"] == 0)
         .await;
-    // A pause that never reaches bt is undone.
+    // A command that never reaches bt says so.
     chrome
-        .eval("window.fetch = () => Promise.reject(new TypeError()); handlers.pause()")
+        .eval("window.fetch = () => Promise.reject(new TypeError()); handlers.nexttrack()")
         .await;
     chrome
         .until(
-            "the pause to be undone",
+            "the error",
             wait,
-            "!audio.muted && navigator.mediaSession.playbackState === 'playing' \
-             && errorEl.textContent === 'Could not reach bt'",
+            "errorEl.textContent === 'Could not reach bt'",
         )
         .await;
 }
@@ -571,6 +575,19 @@ async fn the_lock_screen_shows_the_position_and_seeks() {
             "the new position on the lock screen",
             wait,
             "position.position >= 30 && position.position < 40",
+        )
+        .await;
+    // While the Radio is paused, a tuned-in phone plays silence: no position to move on.
+    ws.send(json!({"type": "pause"})).await;
+    chrome
+        .until("no position", wait, "!playing && position === undefined")
+        .await;
+    ws.send(json!({"type": "play"})).await;
+    chrome
+        .until(
+            "the position back",
+            wait,
+            "playing && position.position >= 30",
         )
         .await;
 }
@@ -609,7 +626,7 @@ async fn lock_screen_commands_pass_the_access_link_checks() {
             "typeof handlers === 'object' && ws?.readyState === WebSocket.OPEN && playing",
         )
         .await;
-    chrome.eval("handlers.pause()").await;
+    chrome.eval("post({ type: 'pause' })").await;
     chrome
         .until(
             "the Radio to pause",
@@ -621,7 +638,7 @@ async fn lock_screen_commands_pass_the_access_link_checks() {
     chrome
         .call(true, "Network.clearBrowserCookies", json!({}))
         .await;
-    chrome.eval("handlers.play()").await;
+    chrome.eval("post({ type: 'play' })").await;
     chrome
         .until(
             "the refusal",
