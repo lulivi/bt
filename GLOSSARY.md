@@ -35,6 +35,10 @@ _Avoid_: Player, station
 A person with a browser connected to the Radio.
 _Avoid_: User, client
 
+**Tuned in**:
+A Listener whose browser is playing the Radio. A Listener can tune out (stop hearing it) and tune back in, always at the live moment, never where they left off.
+_Avoid_: Local pause
+
 **Operator**:
 The person who runs bt on a host and sets its configuration; not necessarily a Listener.
 _Avoid_: Admin, owner

@@ -37,7 +37,7 @@ deploy: build-release
 	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt && systemctl --user restart bt'
 
 logs:
-	ssh $(DEPLOY_HOST) 'journalctl --user -u bt -f'
+	ssh $(DEPLOY_HOST) 'journalctl --user-unit bt -f'
 
 docker-run:
 	cargo build --release --target $(DOCKER_TARGET)

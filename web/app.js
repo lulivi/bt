@@ -96,11 +96,25 @@ function scheduleReconnect() {
   backoff = Math.min(backoff * 2, 30000);
 }
 
-connectBtn.addEventListener("click", () => {
+/** Tunes this Listener in: plays the Radio from the live moment. */
+function tuneIn(fresh) {
   wantAudio = true;
   connectBtn.hidden = true;
-  startStream(false);
-});
+  startStream(fresh);
+}
+
+/** Tunes this Listener out: stops playing and fetching the Radio, for this Listener only. */
+function tuneOut() {
+  wantAudio = false;
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  feed?.abort();
+  audio.pause();
+  audioStatus.textContent = "";
+  connectBtn.hidden = false;
+}
+
+connectBtn.addEventListener("click", () => tuneIn(false));
 
 audio.addEventListener("error", scheduleReconnect);
 audio.addEventListener("playing", () => {
@@ -327,6 +341,7 @@ function renderCredits(element, entry) {
 
 function render(state) {
   const current = state.currentIndex == null ? null : state.queue[state.currentIndex];
+  currentEntry = current;
   nowEl.textContent = current ? current.title : "Nothing";
   renderCredits(nowCreditsEl, current);
   // Pause is heard instantly by muting (never pausing: a locked phone would drop the audio
@@ -338,6 +353,7 @@ function render(state) {
   if (jumped && wantAudio) jumpTo(state.jumpAt);
   else if (resumed) goLive();
   applyMute();
+  renderMedia();
   toggleBtn.textContent = playing ? "⏸" : "▶";
   toggleBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
   loopBtn.dataset.mode = state.loop;
@@ -358,6 +374,7 @@ function render(state) {
     progressSample = null;
     trackProgress.disabled = true;
   }
+  renderMediaPosition();
   const focused = document.activeElement?.closest("#queue button");
   const focusedIndex = focused ? Array.from(queueEl.children).indexOf(focused.closest("li")) : -1;
   queueEl.replaceChildren(
@@ -437,6 +454,98 @@ document.getElementById("prev").addEventListener("click", () => send({ type: "pr
 document.getElementById("next").addEventListener("click", () => send({ type: "next" }));
 loopBtn.addEventListener("click", () => send({ type: "cycleLoop" }));
 shuffleBtn.addEventListener("click", () => send({ type: "shuffle" }));
+
+// --- Lock screen: the phone's media controls (lock screen, notification, headset buttons) show
+// the Current entry. Pause and play tune this Listener out and back in; the rest control the
+// Radio for everyone, over HTTP, since a locked phone's WebSocket may be asleep. The phone shows
+// play or pause from whether <audio> plays, so the page never sets playbackState. ---
+const media = navigator.mediaSession; // only in a secure context (HTTPS or localhost)
+let currentEntry = null;
+let mediaKey = null;
+
+/** Shows the Current entry on the phone's media controls. */
+function renderMedia() {
+  if (!media) return;
+  const entry = currentEntry;
+  const meta = entry
+    ? {
+        title: entry.title,
+        artist: entry.artists?.join(", ") ?? "",
+        album: entry.album ?? "",
+        artwork: [
+          {
+            src: "https://i.ytimg.com/vi/" + entry.videoId + "/hqdefault.jpg",
+            sizes: "480x360",
+            type: "image/jpeg",
+          },
+        ],
+      }
+    : { title: "Nothing" };
+  // Only on a change: the phone fetches the artwork again on every new MediaMetadata.
+  const key = JSON.stringify(meta);
+  if (key !== mediaKey) {
+    mediaKey = key;
+    media.metadata = new MediaMetadata(meta);
+  }
+}
+
+/**
+ * Shows the Current entry's position on the phone's media controls, or none if it is unknown or
+ * the Radio is paused: a tuned-in phone plays the silence, so it would move the position on.
+ */
+function renderMediaPosition() {
+  if (!media?.setPositionState) return;
+  if (progressSample?.duration == null || !playing) return media.setPositionState();
+  const { positionSec, at, duration } = progressSample;
+  const elapsed = Math.max(0, performance.now() / 1000 + clockOffset - at);
+  media.setPositionState({
+    duration,
+    playbackRate: 1,
+    position: Math.min(positionSec + elapsed, duration),
+  });
+}
+
+/** Sends `msg` over HTTP; if it fails, shows why. */
+async function post(msg) {
+  try {
+    const res = await fetch("/api/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(msg),
+    });
+    if (res.ok) return;
+    // 400 and 503 explain themselves; anything else (a revoked Access link) has no useful text.
+    errorEl.textContent = [400, 503].includes(res.status)
+      ? await res.text()
+      : "bt refused that (" + res.status + "): try reloading";
+  } catch {
+    errorEl.textContent = "Could not reach bt";
+  }
+}
+
+const mediaHandlers = {
+  // Also after the phone paused <audio> itself (a call).
+  play: () => {
+    if (!wantAudio || audio.paused) {
+      tuneIn(true);
+      renderMediaPosition();
+    }
+  },
+  pause: tuneOut,
+  nexttrack: () => post({ type: "next" }),
+  previoustrack: () => post({ type: "prev" }),
+  seekto: (details) => post({ type: "seek", positionSec: details.seekTime }),
+  // Without these, iPhones show ±15 s buttons instead of previous and next.
+  seekbackward: null,
+  seekforward: null,
+};
+for (const [action, handler] of Object.entries(media ? mediaHandlers : {})) {
+  try {
+    media.setActionHandler(action, handler);
+  } catch {
+    // This browser doesn't know the action.
+  }
+}
 
 // A phone coming back from a locked screen: reconnect now instead of waiting for backoff.
 document.addEventListener("visibilitychange", () => {

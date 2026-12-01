@@ -475,3 +475,175 @@ async fn entries_can_be_added_and_removed_from_the_page() {
         .await;
     assert_eq!(chrome.eval("shuffleBtn.disabled").await, json!(true));
 }
+
+/// Runs before the page: records the Media Session handlers the page sets in `handlers`, and
+/// the last position it sets in `position`.
+const CAPTURE_MEDIA_HANDLERS: &str = "window.handlers = {}; window.position = undefined; \
+    const setHandler = MediaSession.prototype.setActionHandler; \
+    MediaSession.prototype.setActionHandler = function (action, handler) { \
+      handlers[action] = handler; return setHandler.call(this, action, handler); }; \
+    const setPosition = MediaSession.prototype.setPositionState; \
+    MediaSession.prototype.setPositionState = function (state) { \
+      position = state; return setPosition.call(this, state); };";
+
+#[tokio::test]
+async fn lock_screen_controls_show_the_song_tune_out_and_control_the_radio() {
+    let (_bt, mut ws, mut chrome) = listening(CAPTURE_MEDIA_HANDLERS).await;
+    let wait = Duration::from_secs(5);
+    chrome
+        .until(
+            "the current song on the lock screen",
+            wait,
+            "const m = navigator.mediaSession.metadata; \
+             m.title === 'Song aaaaaaaaaaa' && m.artist === 'First Artist, Second Artist' \
+             && m.album === 'An Album' \
+             && m.artwork[0].src === 'https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg'",
+        )
+        .await;
+    assert_eq!(
+        chrome
+            .eval("handlers.seekbackward === null && handlers.seekforward === null")
+            .await,
+        json!(true)
+    );
+    // Pause tunes this Listener out, for them only: the phone then shows play.
+    assert_eq!(
+        chrome
+            .eval("handlers.pause(); audio.paused && !wantAudio && !connectBtn.hidden")
+            .await,
+        json!(true)
+    );
+    // Tuned out, the other controls still work for everyone, and the Radio never paused.
+    chrome.eval("handlers.nexttrack()").await;
+    let state = ws.until("the next song", |s| s["currentIndex"] == 1).await;
+    assert_eq!(state["playing"], true);
+    chrome
+        .until(
+            "the next song on the lock screen, still tuned out",
+            wait,
+            "navigator.mediaSession.metadata.title === 'Song bbbbbbbbbbb' && audio.paused",
+        )
+        .await;
+    // Play tunes back in at the live moment.
+    let jump_at = state["jumpAt"].as_f64().unwrap();
+    chrome.eval("handlers.play()").await;
+    chrome
+        .until(
+            "tuned in again, live",
+            Duration::from_secs(15),
+            &format!(
+                "!audio.paused && connectBtn.hidden && !audio.muted && hearing() >= {jump_at}"
+            ),
+        )
+        .await;
+    chrome.eval("handlers.previoustrack()").await;
+    ws.until("back to the first song", |s| s["currentIndex"] == 0)
+        .await;
+    // A command that never reaches bt says so.
+    chrome
+        .eval("window.fetch = () => Promise.reject(new TypeError()); handlers.nexttrack()")
+        .await;
+    chrome
+        .until(
+            "the error",
+            wait,
+            "errorEl.textContent === 'Could not reach bt'",
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn the_lock_screen_shows_the_position_and_seeks() {
+    let (_bt, mut ws, mut chrome) = listening(CAPTURE_MEDIA_HANDLERS).await;
+    let wait = Duration::from_secs(5);
+    chrome
+        .until(
+            "the position on the lock screen",
+            wait,
+            "position?.duration === 60 && position.playbackRate === 1 && position.position >= 0",
+        )
+        .await;
+    chrome
+        .eval("handlers.seekto({ action: 'seekto', seekTime: 30 })")
+        .await;
+    ws.until("the seek", |s| {
+        s["positionSec"].as_f64().is_some_and(|p| p >= 30.0)
+    })
+    .await;
+    chrome
+        .until(
+            "the new position on the lock screen",
+            wait,
+            "position.position >= 30 && position.position < 40",
+        )
+        .await;
+    // While the Radio is paused, a tuned-in phone plays silence: no position to move on.
+    ws.send(json!({"type": "pause"})).await;
+    chrome
+        .until("no position", wait, "!playing && position === undefined")
+        .await;
+    ws.send(json!({"type": "play"})).await;
+    chrome
+        .until(
+            "the position back",
+            wait,
+            "playing && position.position >= 30",
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn lock_screen_commands_pass_the_access_link_checks() {
+    // A free port, so the public URL can match the page's origin, as it does in production.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let token = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+    let _bt = Bt::start_with(
+        60,
+        vec![
+            ("BT_ADDR", format!("127.0.0.1:{port}")),
+            ("BT_ACCESS_TOKENS", format!("lorena:{token}")),
+            ("BT_PUBLIC_URL", origin.clone()),
+        ],
+    );
+    let mut chrome = Chrome::start(CAPTURE_MEDIA_HANDLERS).await;
+    chrome
+        .call(
+            true,
+            "Page.navigate",
+            json!({"url": format!("{origin}/?token={token}")}),
+        )
+        .await;
+    let wait = Duration::from_secs(15);
+    chrome
+        .until(
+            "the page and its first State",
+            wait,
+            "typeof handlers === 'object' && ws?.readyState === WebSocket.OPEN && playing",
+        )
+        .await;
+    chrome.eval("post({ type: 'pause' })").await;
+    chrome
+        .until(
+            "the Radio to pause",
+            wait,
+            "!playing && errorEl.textContent === ''",
+        )
+        .await;
+    // A revoked Access link: a readable error, not the refusal page's HTML.
+    chrome
+        .call(true, "Network.clearBrowserCookies", json!({}))
+        .await;
+    chrome.eval("post({ type: 'play' })").await;
+    chrome
+        .until(
+            "the refusal",
+            wait,
+            "errorEl.textContent === 'bt refused that (401): try reloading'",
+        )
+        .await;
+}

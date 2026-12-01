@@ -7,7 +7,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Bt, get, get_with, status};
+use common::{Bt, get, get_with, post_cmd, status};
 use serde_json::{Value, json};
 
 #[test]
@@ -311,6 +311,30 @@ async fn invalid_links_are_rejected_without_running_anything() {
     // Give a wrongly started yt-dlp time to show up.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!bt.ytdlp_log().exists(), "yt-dlp was called");
+}
+
+#[tokio::test]
+async fn commands_can_be_posted_without_the_websocket() {
+    let bt = Bt::start(60);
+    let mut ws = bt.ws().await;
+    let add = r#"{"type":"add","url":"https://youtu.be/aaaaaaaaaaa"}"#;
+    assert_eq!(post_cmd(&bt.addr, "", add), (204, String::new()));
+    ws.until("the entry playing", |s| s["currentIndex"] == 0)
+        .await;
+    assert_eq!(post_cmd(&bt.addr, "", r#"{"type":"pause"}"#).0, 204);
+    ws.until("paused", |s| s["playing"] == false).await;
+    for (body, error) in [
+        ("{", "Unknown command"),
+        (r#"{"type":"explode"}"#, "Unknown command"),
+        (
+            r#"{"type":"add","url":"https://example.com"}"#,
+            "That is not a YouTube video link",
+        ),
+    ] {
+        assert_eq!(post_cmd(&bt.addr, "", body), (400, error.into()), "{body}");
+    }
+    let huge = format!(r#"{{"type":"add","url":"{}"}}"#, "a".repeat(5000));
+    assert_eq!(post_cmd(&bt.addr, "", &huge).0, 413);
 }
 
 #[tokio::test]
@@ -641,7 +665,7 @@ fn every_response_has_the_security_headers() {
     ] {
         let (head, _) = get_with(&bt.addr, &path, &headers, 0);
         for want in [
-            "content-security-policy: default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'",
+            "content-security-policy: default-src 'self'; img-src 'self' https://i.ytimg.com; media-src 'self' blob:; frame-ancestors 'none'",
             "x-content-type-options: nosniff",
             "referrer-policy: no-referrer",
         ] {
@@ -665,6 +689,22 @@ async fn the_websocket_needs_the_cookie_and_the_public_origin() {
     assert_eq!(ws_status(&bt, &ok).await, 101);
 }
 
+#[test]
+fn posted_commands_need_the_cookie_and_the_public_origin() {
+    let bt = start_private();
+    let cookie = format!("Cookie: bt_token={TOKEN}\r\n");
+    let origin = format!("Origin: {PUBLIC_URL}\r\n");
+    let pause = r#"{"type":"pause"}"#;
+    assert_eq!(post_cmd(&bt.addr, &origin, pause).0, 401);
+    assert_eq!(post_cmd(&bt.addr, &cookie, pause).0, 403);
+    let sibling = format!("{cookie}Origin: https://evil.example.com\r\n");
+    assert_eq!(post_cmd(&bt.addr, &sibling, pause).0, 403);
+    assert_eq!(
+        post_cmd(&bt.addr, &format!("{cookie}{origin}"), pause).0,
+        204
+    );
+}
+
 #[tokio::test]
 async fn adds_are_limited_per_access_link() {
     let bt = start_private();
@@ -680,6 +720,13 @@ async fn adds_are_limited_per_access_link() {
     b.add("https://www.youtube.com/watch?v=bbbbbbbbbbb").await;
     let error = b.until("an error", |m| m["type"] == "error").await;
     assert_eq!(error["message"], "Too many songs added; wait a minute");
+    // Posted adds count against the same limit.
+    let posted = post_cmd(
+        &bt.addr,
+        &format!("Cookie: bt_token={TOKEN}\r\nOrigin: {PUBLIC_URL}\r\n"),
+        r#"{"type":"add","url":"https://youtu.be/ccccccccccc"}"#,
+    );
+    assert_eq!(posted, (400, "Too many songs added; wait a minute".into()));
 }
 
 #[test]
