@@ -498,7 +498,10 @@ async function post(msg, undo) {
       body: JSON.stringify(msg),
     });
     if (res.ok) return;
-    errorEl.textContent = await res.text();
+    // 400 and 503 explain themselves; anything else (a revoked Access link) has no useful text.
+    errorEl.textContent = [400, 503].includes(res.status)
+      ? await res.text()
+      : "bt refused that (" + res.status + "): try reloading";
   } catch {
     errorEl.textContent = "Could not reach bt";
   }

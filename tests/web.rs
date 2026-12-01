@@ -574,3 +574,59 @@ async fn the_lock_screen_shows_the_position_and_seeks() {
         )
         .await;
 }
+
+#[tokio::test]
+async fn lock_screen_commands_pass_the_access_link_checks() {
+    // A free port, so the public URL can match the page's origin, as it does in production.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let token = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+    let _bt = Bt::start_with(
+        60,
+        vec![
+            ("BT_ADDR", format!("127.0.0.1:{port}")),
+            ("BT_ACCESS_TOKENS", format!("lorena:{token}")),
+            ("BT_PUBLIC_URL", origin.clone()),
+        ],
+    );
+    let mut chrome = Chrome::start(CAPTURE_MEDIA_HANDLERS).await;
+    chrome
+        .call(
+            true,
+            "Page.navigate",
+            json!({"url": format!("{origin}/?token={token}")}),
+        )
+        .await;
+    let wait = Duration::from_secs(15);
+    chrome
+        .until(
+            "the page and its first State",
+            wait,
+            "typeof handlers === 'object' && ws?.readyState === WebSocket.OPEN && playing",
+        )
+        .await;
+    chrome.eval("handlers.pause()").await;
+    chrome
+        .until(
+            "the Radio to pause",
+            wait,
+            "!playing && errorEl.textContent === ''",
+        )
+        .await;
+    // A revoked Access link: a readable error, not the refusal page's HTML.
+    chrome
+        .call(true, "Network.clearBrowserCookies", json!({}))
+        .await;
+    chrome.eval("handlers.play()").await;
+    chrome
+        .until(
+            "the refusal",
+            wait,
+            "errorEl.textContent === 'bt refused that (401): try reloading'",
+        )
+        .await;
+}
