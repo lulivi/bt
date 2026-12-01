@@ -348,6 +348,51 @@ async fn the_loop_button_cycles_through_shared_modes() {
 }
 
 #[tokio::test]
+async fn play_next_is_available_for_entries_that_can_move() {
+    let bt = Bt::start(2);
+    let mut ws = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {
+        ws.add(&format!("https://youtu.be/{id}")).await;
+    }
+    ws.until("all entries ready", |s| {
+        (0..3).all(|i| status(s, i) == "ready")
+    })
+    .await;
+    let mut chrome = Chrome::start("").await;
+    chrome
+        .call(
+            true,
+            "Page.navigate",
+            json!({"url": format!("http://{}/", bt.addr)}),
+        )
+        .await;
+    let wait = Duration::from_secs(5);
+    chrome
+        .until("the three entries", wait, "queueEl.children.length === 3")
+        .await;
+    assert_eq!(
+        chrome
+            .eval(
+                "[...queueEl.children].map(row => row.querySelector('button')?.textContent ?? null)"
+            )
+            .await,
+        json!([null, null, "Play next"]),
+    );
+    chrome
+        .eval("queueEl.children[2].querySelector('button').click()")
+        .await;
+    chrome
+        .until(
+            "the moved entry next",
+            wait,
+            "queueEl.children[1].querySelector('.title').textContent === 'Song ccccccccccc' \
+             && !queueEl.children[1].querySelector('button')",
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn pasted_links_show_in_the_queue() {
     let (_bt, _ws, mut chrome) = listening("").await;
     let wait = Duration::from_secs(15);

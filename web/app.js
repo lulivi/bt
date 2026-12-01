@@ -365,6 +365,14 @@ function render(state) {
       meta.className = "meta";
       meta.textContent = [formatDuration(entry.duration), entry.status].filter(Boolean).join(" · ");
       li.append(title, meta);
+      if (current && i !== state.currentIndex && i !== state.currentIndex + 1) {
+        const playNextBtn = document.createElement("button");
+        playNextBtn.type = "button";
+        playNextBtn.textContent = "Play next";
+        playNextBtn.setAttribute("aria-label", "Play next: " + entry.title);
+        playNextBtn.addEventListener("click", () => send({ type: "playNext", uid: entry.uid }));
+        li.append(" ", playNextBtn);
+      }
       return li;
     }),
   );
