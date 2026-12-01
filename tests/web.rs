@@ -476,11 +476,15 @@ async fn entries_can_be_added_and_removed_from_the_page() {
     assert_eq!(chrome.eval("shuffleBtn.disabled").await, json!(true));
 }
 
-/// Runs before the page: records the Media Session handlers the page sets in `handlers`.
-const CAPTURE_MEDIA_HANDLERS: &str = "window.handlers = {}; \
+/// Runs before the page: records the Media Session handlers the page sets in `handlers`, and
+/// the last position it sets in `position`.
+const CAPTURE_MEDIA_HANDLERS: &str = "window.handlers = {}; window.position = undefined; \
     const setHandler = MediaSession.prototype.setActionHandler; \
     MediaSession.prototype.setActionHandler = function (action, handler) { \
-      handlers[action] = handler; return setHandler.call(this, action, handler); };";
+      handlers[action] = handler; return setHandler.call(this, action, handler); }; \
+    const setPosition = MediaSession.prototype.setPositionState; \
+    MediaSession.prototype.setPositionState = function (state) { \
+      position = state; return setPosition.call(this, state); };";
 
 #[tokio::test]
 async fn lock_screen_controls_show_the_song_and_control_the_radio() {
@@ -540,6 +544,33 @@ async fn lock_screen_controls_show_the_song_and_control_the_radio() {
             wait,
             "!audio.muted && navigator.mediaSession.playbackState === 'playing' \
              && errorEl.textContent === 'Could not reach bt'",
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn the_lock_screen_shows_the_position_and_seeks() {
+    let (_bt, mut ws, mut chrome) = listening(CAPTURE_MEDIA_HANDLERS).await;
+    let wait = Duration::from_secs(5);
+    chrome
+        .until(
+            "the position on the lock screen",
+            wait,
+            "position?.duration === 60 && position.playbackRate === 1 && position.position >= 0",
+        )
+        .await;
+    chrome
+        .eval("handlers.seekto({ action: 'seekto', seekTime: 30 })")
+        .await;
+    ws.until("the seek", |s| {
+        s["positionSec"].as_f64().is_some_and(|p| p >= 30.0)
+    })
+    .await;
+    chrome
+        .until(
+            "the new position on the lock screen",
+            wait,
+            "position.position >= 30 && position.position < 40",
         )
         .await;
 }

@@ -360,6 +360,7 @@ function render(state) {
     progressSample = null;
     trackProgress.disabled = true;
   }
+  renderMediaPosition();
   const focused = document.activeElement?.closest("#queue button");
   const focusedIndex = focused ? Array.from(queueEl.children).indexOf(focused.closest("li")) : -1;
   queueEl.replaceChildren(
@@ -474,6 +475,20 @@ function renderMedia() {
   media.playbackState = playing && entry ? "playing" : "paused";
 }
 
+/** Shows the Current entry's position on the phone's media controls, or none if unknown. */
+function renderMediaPosition() {
+  if (!media?.setPositionState) return;
+  if (progressSample?.duration == null) return media.setPositionState();
+  const { positionSec, at, duration } = progressSample;
+  // The phone moves the position on by itself while playbackState is "playing".
+  const elapsed = playing ? Math.max(0, performance.now() / 1000 + clockOffset - at) : 0;
+  media.setPositionState({
+    duration,
+    playbackRate: 1,
+    position: Math.min(positionSec + elapsed, duration),
+  });
+}
+
 /** Sends `msg` over HTTP; if it fails, shows why and runs `undo`. */
 async function post(msg, undo) {
   try {
@@ -507,6 +522,7 @@ const mediaHandlers = {
   },
   nexttrack: () => post({ type: "next" }),
   previoustrack: () => post({ type: "prev" }),
+  seekto: (details) => post({ type: "seek", positionSec: details.seekTime }),
   // Without these, iPhones show ±15 s buttons instead of previous and next.
   seekbackward: null,
   seekforward: null,
