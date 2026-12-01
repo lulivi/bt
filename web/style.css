@@ -74,6 +74,9 @@ input {
   gap: 0.5rem;
   overflow-wrap: anywhere;
 }
+#queue .entry > :last-child {
+  white-space: nowrap;
+}
 #queue .title {
   display: block;
 }
