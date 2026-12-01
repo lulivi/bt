@@ -188,7 +188,7 @@ let playing = true;
 let progressSample = null;
 let progressDrag = null;
 let lastJumpAt; // undefined until the first state
-// After a next/prev/seek, the buffer can still hold old audio: stay muted until our playback
+// After a Jump, the buffer can still hold old audio: stay muted until our playback
 // reaches the stream time of the jump, so the change is heard cleanly and in sync.
 let holdUntil = null;
 let holdSince = 0;
@@ -350,9 +350,8 @@ function render(state) {
     progressSample = null;
     trackProgress.disabled = true;
   }
-  const focusedRemove = document.activeElement;
-  const focusedRow = focusedRemove?.closest("#queue li");
-  const focusedIndex = focusedRow ? Array.from(queueEl.children).indexOf(focusedRow) : -1;
+  const focused = document.activeElement?.closest("#queue button");
+  const focusedIndex = focused ? Array.from(queueEl.children).indexOf(focused.closest("li")) : -1;
   queueEl.replaceChildren(
     ...state.queue.map((entry, i) => {
       const li = document.createElement("li");
@@ -367,8 +366,13 @@ function render(state) {
       const meta = document.createElement("span");
       meta.className = "meta";
       meta.textContent = [formatDuration(entry.duration), entry.status].filter(Boolean).join(" · ");
-      const details = document.createElement("div");
-      details.append(title, meta);
+      const song = document.createElement("button");
+      song.type = "button";
+      song.className = "queue-song";
+      song.dataset.uid = entry.uid;
+      song.disabled = entry.status !== "ready";
+      song.addEventListener("click", () => send({ type: "jump", uid: entry.uid }));
+      song.append(title, meta);
       const actions = document.createElement("span");
       if (current && i !== state.currentIndex && i !== state.currentIndex + 1) {
         const playNextBtn = document.createElement("button");
@@ -390,15 +394,17 @@ function render(state) {
       actions.append(remove);
       const row = document.createElement("div");
       row.className = "entry";
-      row.append(details, actions);
+      row.append(song, actions);
       li.append(row);
       return li;
     }),
   );
   if (focusedIndex >= 0) {
-    const remainingIndex = state.queue.findIndex((entry) => entry.uid === focusedRemove.dataset.uid);
+    const remainingIndex = state.queue.findIndex((entry) => entry.uid === focused.dataset.uid);
     const index = remainingIndex >= 0 ? remainingIndex : Math.min(focusedIndex, state.queue.length - 1);
-    const button = queueEl.children[index]?.querySelector("button.remove") ?? loopBtn;
+    const row = queueEl.children[index];
+    const same = remainingIndex >= 0 ? row.querySelector("button." + focused.className) : null;
+    const button = same ?? row?.querySelector("button.remove") ?? loopBtn;
     button.focus({ preventScroll: true });
   }
 }
