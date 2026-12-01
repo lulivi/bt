@@ -88,6 +88,33 @@ async fn pasted_links_play_in_sequence() {
 }
 
 #[tokio::test]
+async fn jumping_to_an_unavailable_or_unknown_entry_leaves_playback_alone() {
+    let bt = Bt::start(60);
+    let mut ws = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    ws.add("https://youtu.be/aaaaaaaaaaa").await;
+    ws.add("https://youtu.be/unavailable").await;
+    let before = ws
+        .until("one ready entry and one error", |s| {
+            status(s, 0) == "ready" && status(s, 1) == "error"
+        })
+        .await;
+    for (uid, mode) in [
+        (before["queue"][1]["uid"].clone(), "queue"),
+        (json!("00000000-0000-0000-0000-000000000000"), "song"),
+    ] {
+        ws.send(json!({"type": "jump", "uid": uid})).await;
+        ws.send(json!({"type": "setLoop", "loop": mode})).await;
+        let state = ws
+            .until("the next command applied", |s| s["loop"] == mode)
+            .await;
+        assert_eq!(state["currentIndex"], 0);
+        assert_eq!(state["playing"], false);
+        assert!(state["jumpAt"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn loop_is_shared_restored_and_restarts_the_queue() {
     let mut bt = Bt::start(2);
     let mut ws = bt.ws().await;

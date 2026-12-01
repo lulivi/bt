@@ -34,7 +34,7 @@ pub struct State {
     pub position_sec: f64,
     /// Server stream time at which `position_sec` was sampled.
     pub at: f64,
-    /// Stream time of the last next/prev/seek.
+    /// Stream time of the last Jump.
     ///
     /// Clients mute their buffered (old) audio until their
     /// playback reaches it, so the change is heard cleanly and in sync.
@@ -155,6 +155,8 @@ pub enum Status {
 pub enum Command {
     /// Append a Song; the ID is already validated.
     Add(String),
+    /// Play the ready Entry with this uid from its start.
+    Jump(Uuid),
     /// Resume the Current entry where it was.
     Play,
     /// Broadcast silence until `Play`.
@@ -228,6 +230,7 @@ pub fn spawn(
                         let uid = actor.add(video_id.clone());
                         _ = job_tx.send((uid, video_id));
                     }
+                    Command::Jump(uid) => actor.jump(uid),
                     Command::Play => actor.set_playing(true),
                     Command::Pause => actor.set_playing(false),
                     Command::Next => {
@@ -415,6 +418,24 @@ impl Actor {
         let decoder = index.and_then(|i| self.open_decoder(i, Duration::ZERO));
         self.state.current_index = index.filter(|_| decoder.is_some());
         self.replace_decoder(decoder);
+    }
+
+    /// Plays the requested ready Entry from its start, including when paused.
+    fn jump(&mut self, uid: Uuid) {
+        let Some(index) = self
+            .state
+            .queue
+            .iter()
+            .position(|entry| entry.uid == uid && entry.status == Status::Ready)
+        else {
+            return;
+        };
+        if let Some(decoder) = self.open_decoder(index, Duration::ZERO) {
+            self.state.current_index = Some(index);
+            self.state.playing = true;
+            self.replace_decoder(Some(decoder));
+            self.state.jump_at = Some(self.clock.now());
+        }
     }
 
     /// Changes the Current entry's position while preserving its play or pause state.

@@ -220,6 +220,11 @@ enum ClientMsg {
         /// The link as pasted, not yet validated.
         url: String,
     },
+    /// Play a specific Entry from its start.
+    Jump {
+        /// The Entry to play.
+        uid: uuid::Uuid,
+    },
     /// Resume the Radio.
     Play,
     /// Silence the Radio.
@@ -332,6 +337,7 @@ async fn handle(app: &App, adds: &Mutex<AddLimit>, text: &str) -> Result<(), &'s
             }
             state::Command::Add(id)
         }
+        ClientMsg::Jump { uid } => state::Command::Jump(uid),
         ClientMsg::Play => state::Command::Play,
         ClientMsg::Pause => state::Command::Pause,
         ClientMsg::Next => state::Command::Next,

@@ -188,7 +188,7 @@ let playing = true;
 let progressSample = null;
 let progressDrag = null;
 let lastJumpAt; // undefined until the first state
-// After a next/prev/seek, the buffer can still hold old audio: stay muted until our playback
+// After a Jump, the buffer can still hold old audio: stay muted until our playback
 // reaches the stream time of the jump, so the change is heard cleanly and in sync.
 let holdUntil = null;
 let holdSince = 0;
@@ -350,6 +350,8 @@ function render(state) {
     progressSample = null;
     trackProgress.disabled = true;
   }
+  const focusedUid = document.activeElement?.closest("#queue .queue-song")?.dataset.uid;
+  const songButtons = [];
   queueEl.replaceChildren(
     ...state.queue.map((entry, i) => {
       const li = document.createElement("li");
@@ -364,10 +366,21 @@ function render(state) {
       const meta = document.createElement("span");
       meta.className = "meta";
       meta.textContent = [formatDuration(entry.duration), entry.status].filter(Boolean).join(" · ");
-      li.append(title, meta);
+      const song = document.createElement("button");
+      song.type = "button";
+      song.className = "queue-song";
+      song.dataset.uid = entry.uid;
+      song.disabled = entry.status !== "ready";
+      song.addEventListener("click", () => send({ type: "jump", uid: entry.uid }));
+      song.append(title, meta);
+      songButtons.push(song);
+      li.append(song);
       return li;
     }),
   );
+  if (focusedUid) {
+    songButtons.find((button) => button.dataset.uid === focusedUid)?.focus({ preventScroll: true });
+  }
 }
 
 document.getElementById("add").addEventListener("submit", (event) => {

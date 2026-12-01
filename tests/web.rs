@@ -207,6 +207,41 @@ async fn a_jump_is_heard_at_once_through_mse() {
 }
 
 #[tokio::test]
+async fn choosing_a_song_from_the_queue_plays_it_for_every_listener() {
+    let (_bt, mut ws, mut chrome) = listening("").await;
+    ws.send(json!({"type": "pause"})).await;
+    ws.until("paused", |s| s["playing"] == false).await;
+    let wait = Duration::from_secs(5);
+    chrome.until("the page to pause", wait, "!playing").await;
+    chrome
+        .eval(
+            "const song = queueEl.children[1].querySelector('button'); song.focus(); song.click()",
+        )
+        .await;
+    let state = ws
+        .until("the selected song", |s| s["currentIndex"] == 1)
+        .await;
+    assert_eq!(state["playing"], true);
+    assert!(state["positionSec"].as_f64().unwrap() < 1.0);
+    let jump_at = state["jumpAt"].as_f64().unwrap();
+    chrome
+        .until(
+            "the selected song to be current and focused",
+            wait,
+            "queueEl.children[1].getAttribute('aria-current') === 'true' \
+             && document.activeElement === queueEl.children[1].querySelector('button')",
+        )
+        .await;
+    chrome
+        .until(
+            "the selected song to be heard",
+            Duration::from_secs(15),
+            &format!("!audio.muted && hearing() >= {jump_at}"),
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn without_mse_a_jump_reconnects_the_stream() {
     let (_bt, mut ws, mut chrome) = listening("delete window.MediaSource;").await;
     assert_eq!(
