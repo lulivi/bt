@@ -19,11 +19,11 @@ use anyhow::Context;
 use axum::Extension;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures_util::stream;
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,10 @@ async fn main() -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/stream", get(stream_mp3))
         .route("/ws", get(ws))
+        .route(
+            "/api/cmd",
+            post(api_cmd).layer(DefaultBodyLimit::max(MAX_MESSAGE)),
+        )
         .fallback(get(static_file))
         .with_state(App {
             mp3,
@@ -280,23 +284,54 @@ enum ServerMsg<'a> {
     },
 }
 
+/// The largest message a Listener may send, in bytes.
+const MAX_MESSAGE: usize = 4096;
+
+/// What [`handle`] returns when the state actor is gone.
+const SHUTTING_DOWN: &str = "Server is shutting down";
+
+/// Returns the [`AddLimit`] of the Access link `token`.
+///
+/// Requests with the same `token` share it; without Access links, each call gets a new one.
+fn adds_of(app: &App, token: Option<Extension<uuid::Uuid>>) -> Arc<Mutex<AddLimit>> {
+    // ponytail: without Access links a Listener can't be told apart, so more tabs mean more adds.
+    match token {
+        Some(Extension(token)) => app.adds.lock().unwrap().entry(token).or_default().clone(),
+        None => Arc::default(),
+    }
+}
+
 /// Upgrades a request to a Listener's WebSocket.
 ///
-/// Messages over 4 KB are refused. Connections with the same Access link `token` share their
-/// [`AddLimit`]; without Access links, each connection has its own.
+/// Messages over [`MAX_MESSAGE`] bytes are refused. Adds count against the Access link's
+/// [`AddLimit`].
 async fn ws(
     upgrade: WebSocketUpgrade,
     State(app): State<App>,
     token: Option<Extension<uuid::Uuid>>,
 ) -> Response {
-    // ponytail: without Access links a Listener can't be told apart, so more tabs mean more adds.
-    let adds = match token {
-        Some(Extension(token)) => app.adds.lock().unwrap().entry(token).or_default().clone(),
-        None => Arc::default(),
-    };
+    let adds = adds_of(&app, token);
     upgrade
-        .max_message_size(4096)
+        .max_message_size(MAX_MESSAGE)
         .on_upgrade(|socket| listener(socket, app, adds))
+}
+
+/// Handles one Listener message sent as the body of `POST /api/cmd`, for when the WebSocket
+/// may be asleep (a locked phone).
+///
+/// The body is the same JSON as a WebSocket message, and adds count against the same
+/// [`AddLimit`]. Answers 204 once the command is sent, 400 with the reason if it is rejected,
+/// 503 if the server is shutting down.
+async fn api_cmd(
+    State(app): State<App>,
+    token: Option<Extension<uuid::Uuid>>,
+    body: String,
+) -> Response {
+    match handle(&app, &adds_of(&app, token), &body).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(SHUTTING_DOWN) => (StatusCode::SERVICE_UNAVAILABLE, SHUTTING_DOWN).into_response(),
+        Err(message) => (StatusCode::BAD_REQUEST, message).into_response(),
+    }
 }
 
 /// Serves one Listener's WebSocket until it closes.
@@ -359,10 +394,7 @@ async fn handle(app: &App, adds: &Mutex<AddLimit>, text: &str) -> Result<(), &'s
         ClientMsg::CycleLoop => state::Command::CycleLoop,
         ClientMsg::Seek { position_sec } => state::Command::Seek(position_sec),
     };
-    app.commands
-        .send(cmd)
-        .await
-        .map_err(|_| "Server is shutting down")
+    app.commands.send(cmd).await.map_err(|_| SHUTTING_DOWN)
 }
 
 /// Builds the message with the current State, marking it as seen.

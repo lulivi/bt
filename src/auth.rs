@@ -161,8 +161,8 @@ pub fn validate(tokens: &[(String, Uuid)]) -> anyhow::Result<()> {
 ///   redirects to `/`; with an invalid one it gets 401.
 /// - Any other request without a cookie holding a valid token gets 401, with the [`DENIED`]
 ///   page.
-/// - `/ws` must also have an `Origin` equal to the public origin, or it gets 403, since
-///   `SameSite=Lax` still sends the cookie from sibling subdomains.
+/// - `/ws` and `/api/cmd` must also have an `Origin` equal to the public origin, or they get
+///   403, since `SameSite=Lax` still sends the cookie from sibling subdomains.
 ///
 /// A request let through carries its token as a [`Uuid`] extension, to tell Listeners apart.
 pub async fn check(State(access): State<Arc<Access>>, mut req: Request, next: Next) -> Response {
@@ -186,7 +186,7 @@ pub async fn check(State(access): State<Arc<Access>>, mut req: Request, next: Ne
     let Some(token) = cookie_token(req.headers()).and_then(|t| access.grants(t)) else {
         return denied;
     };
-    if uri.path() == "/ws"
+    if matches!(uri.path(), "/ws" | "/api/cmd")
         && req.headers().get(header::ORIGIN).map(|o| o.as_bytes()) != Some(access.origin.as_bytes())
     {
         return StatusCode::FORBIDDEN.into_response();
