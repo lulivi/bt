@@ -8,6 +8,13 @@ A shared radio: listeners in different places hear the same songs at the same ti
 A YouTube video, identified by its video ID.
 _Avoid_: Track, video
 
+**Artist**:
+Who a Song is credited to: the artists YouTube names, or otherwise the channel that published it. A Song can have several.
+_Avoid_: Author, channel, uploader
+
+**Album**:
+The release YouTube says a Song belongs to, if any.
+
 **Queue**:
 The ordered, shared list of Entries every Listener sees and plays from.
 _Avoid_: Playlist

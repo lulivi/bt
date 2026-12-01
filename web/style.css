@@ -80,9 +80,13 @@ input {
 #queue .title {
   display: block;
 }
-#queue .meta {
+#queue .meta,
+.credits {
   font-size: 0.85em;
   opacity: 0.7;
+}
+.credits:not([hidden]) {
+  display: block;
 }
 #queue .current {
   font-weight: bold;

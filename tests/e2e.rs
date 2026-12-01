@@ -370,6 +370,15 @@ async fn the_queue_survives_restarts() {
     ws.until("all fetched", |s| status(s, 3) == "ready").await;
     ws.send(json!({"type": "next"})).await;
     let before = ws.until("next", |s| s["currentIndex"] == 1).await;
+    assert_eq!(
+        before["queue"][0]["artists"],
+        json!(["First Artist", "Second Artist"])
+    );
+    assert_eq!(before["queue"][0]["album"], "An Album");
+    assert_eq!(before["queue"][1]["artists"], json!(["Example Channel"]));
+    assert_eq!(before["queue"][1]["album"], Value::Null);
+    assert_eq!(before["queue"][3]["artists"], json!([]));
+    assert_eq!(before["queue"][3]["album"], Value::Null);
     bt.saved("the second as current", |s| {
         s["currentIndex"] == 1 && s["queue"][3]["file"].is_string()
     })
@@ -393,6 +402,9 @@ async fn the_queue_survives_restarts() {
     }
     let log = std::fs::read_to_string(bt.ytdlp_log()).unwrap();
     assert_eq!(log.matches("-J --no-playlist -- unavailable").count(), 2);
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {
+        assert_eq!(log.matches(&format!("-J --no-playlist -- {id}")).count(), 1);
+    }
     ws.send(json!({"type": "play"})).await;
     ws.until("playing", |s| s["playing"] == true).await;
 
