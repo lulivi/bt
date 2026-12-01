@@ -225,6 +225,11 @@ enum ClientMsg {
         /// The Entry to play.
         uid: uuid::Uuid,
     },
+    /// Remove an Entry from the Queue.
+    Remove {
+        /// The Entry to remove.
+        uid: uuid::Uuid,
+    },
     /// Resume the Radio.
     Play,
     /// Silence the Radio.
@@ -235,6 +240,11 @@ enum ClientMsg {
     Prev,
     /// Shuffle the Entries after the Current entry.
     Shuffle,
+    /// Move an Entry immediately after the Current entry.
+    PlayNext {
+        /// Identifies the Entry to move.
+        uid: uuid::Uuid,
+    },
     /// Set the Loop mode.
     SetLoop {
         /// The requested mode.
@@ -338,11 +348,13 @@ async fn handle(app: &App, adds: &Mutex<AddLimit>, text: &str) -> Result<(), &'s
             state::Command::Add(id)
         }
         ClientMsg::Jump { uid } => state::Command::Jump(uid),
+        ClientMsg::Remove { uid } => state::Command::Remove(uid),
         ClientMsg::Play => state::Command::Play,
         ClientMsg::Pause => state::Command::Pause,
         ClientMsg::Next => state::Command::Next,
         ClientMsg::Prev => state::Command::Prev,
         ClientMsg::Shuffle => state::Command::Shuffle,
+        ClientMsg::PlayNext { uid } => state::Command::PlayNext(uid),
         ClientMsg::SetLoop { r#loop } => state::Command::SetLoop(r#loop),
         ClientMsg::CycleLoop => state::Command::CycleLoop,
         ClientMsg::Seek { position_sec } => state::Command::Seek(position_sec),
