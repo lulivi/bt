@@ -235,6 +235,11 @@ enum ClientMsg {
     Prev,
     /// Shuffle the Entries after the Current entry.
     Shuffle,
+    /// Move an Entry immediately after the Current entry.
+    PlayNext {
+        /// Identifies the Entry to move.
+        uid: uuid::Uuid,
+    },
     /// Set the Loop mode.
     SetLoop {
         /// The requested mode.
@@ -343,6 +348,7 @@ async fn handle(app: &App, adds: &Mutex<AddLimit>, text: &str) -> Result<(), &'s
         ClientMsg::Next => state::Command::Next,
         ClientMsg::Prev => state::Command::Prev,
         ClientMsg::Shuffle => state::Command::Shuffle,
+        ClientMsg::PlayNext { uid } => state::Command::PlayNext(uid),
         ClientMsg::SetLoop { r#loop } => state::Command::SetLoop(r#loop),
         ClientMsg::CycleLoop => state::Command::CycleLoop,
         ClientMsg::Seek { position_sec } => state::Command::Seek(position_sec),

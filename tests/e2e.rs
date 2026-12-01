@@ -88,6 +88,41 @@ async fn pasted_links_play_in_sequence() {
 }
 
 #[tokio::test]
+async fn play_next_reorders_the_shared_queue_and_plays_after_the_current_entry() {
+    let bt = Bt::start(2);
+    let mut ws = bt.ws().await;
+    let mut friend = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {
+        ws.add(&format!("https://youtu.be/{id}")).await;
+    }
+    let ready = ws
+        .until("all entries ready", |s| {
+            (0..3).all(|i| status(s, i) == "ready")
+        })
+        .await;
+    let current = &ready["queue"][0]["uid"];
+    let next = &ready["queue"][2]["uid"];
+
+    ws.send(json!({"type": "playNext", "uid": next})).await;
+    let reordered = friend
+        .until("the moved entry next in the shared queue", |s| {
+            s["queue"][1]["uid"] == *next
+        })
+        .await;
+    assert_eq!(reordered["currentIndex"], 0);
+    assert_eq!(reordered["queue"][0]["uid"], *current);
+    assert_eq!(reordered["playing"], false);
+    assert_eq!(reordered["jumpAt"], Value::Null);
+
+    ws.send(json!({"type": "play"})).await;
+    let playing = friend
+        .until("the moved entry playing", |s| s["currentIndex"] == 1)
+        .await;
+    assert_eq!(playing["queue"][1]["uid"], *next);
+}
+
+#[tokio::test]
 async fn removing_the_current_entry_advances_for_every_listener_and_survives_restart() {
     let mut bt = Bt::start(60);
     let mut ws = bt.ws().await;
