@@ -137,6 +137,11 @@ enum ClientMsg {
         /// The link as pasted, not yet validated.
         url: String,
     },
+    /// Remove an Entry from the Queue.
+    Remove {
+        /// The Entry to remove.
+        uid: uuid::Uuid,
+    },
     /// Resume the Radio.
     Play,
     /// Silence the Radio.
@@ -233,6 +238,7 @@ async fn handle(app: &App, text: &str) -> Result<(), &'static str> {
         ClientMsg::Add { url } => {
             state::Command::Add(youtube::video_id(&url).ok_or("That is not a YouTube video link")?)
         }
+        ClientMsg::Remove { uid } => state::Command::Remove(uid),
         ClientMsg::Play => state::Command::Play,
         ClientMsg::Pause => state::Command::Pause,
         ClientMsg::Next => state::Command::Next,
