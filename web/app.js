@@ -189,7 +189,7 @@ let playing = true;
 let progressSample = null;
 let progressDrag = null;
 let lastJumpAt; // undefined until the first state
-// After a next/prev/seek, the buffer can still hold old audio: stay muted until our playback
+// After a Jump, the buffer can still hold old audio: stay muted until our playback
 // reaches the stream time of the jump, so the change is heard cleanly and in sync.
 let holdUntil = null;
 let holdSince = 0;
@@ -358,6 +358,8 @@ function render(state) {
     progressSample = null;
     trackProgress.disabled = true;
   }
+  const focused = document.activeElement?.closest("#queue button");
+  const focusedIndex = focused ? Array.from(queueEl.children).indexOf(focused.closest("li")) : -1;
   queueEl.replaceChildren(
     ...state.queue.map((entry, i) => {
       const li = document.createElement("li");
@@ -375,10 +377,47 @@ function render(state) {
       const meta = document.createElement("span");
       meta.className = "meta";
       meta.textContent = [formatDuration(entry.duration), entry.status].filter(Boolean).join(" · ");
-      li.append(title, credits, meta);
+      const song = document.createElement("button");
+      song.type = "button";
+      song.className = "queue-song";
+      song.dataset.uid = entry.uid;
+      song.disabled = entry.status !== "ready";
+      song.addEventListener("click", () => send({ type: "jump", uid: entry.uid }));
+      song.append(title, credits, meta);
+      const actions = document.createElement("span");
+      if (current && i !== state.currentIndex && i !== state.currentIndex + 1) {
+        const playNextBtn = document.createElement("button");
+        playNextBtn.type = "button";
+        playNextBtn.className = "play-next";
+        playNextBtn.dataset.uid = entry.uid;
+        playNextBtn.textContent = "Play next";
+        playNextBtn.setAttribute("aria-label", "Play next: " + entry.title);
+        playNextBtn.addEventListener("click", () => send({ type: "playNext", uid: entry.uid }));
+        actions.append(playNextBtn, " ");
+      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "remove";
+      remove.dataset.uid = entry.uid;
+      remove.setAttribute("aria-label", "Remove " + entry.title);
+      remove.textContent = "✕";
+      remove.addEventListener("click", () => send({ type: "remove", uid: entry.uid }));
+      actions.append(remove);
+      const row = document.createElement("div");
+      row.className = "entry";
+      row.append(song, actions);
+      li.append(row);
       return li;
     }),
   );
+  if (focusedIndex >= 0) {
+    const remainingIndex = state.queue.findIndex((entry) => entry.uid === focused.dataset.uid);
+    const index = remainingIndex >= 0 ? remainingIndex : Math.min(focusedIndex, state.queue.length - 1);
+    const row = queueEl.children[index];
+    const same = remainingIndex >= 0 ? row.querySelector("button." + focused.className) : null;
+    const button = same ?? row?.querySelector("button.remove") ?? loopBtn;
+    button.focus({ preventScroll: true });
+  }
 }
 
 document.getElementById("add").addEventListener("submit", (event) => {

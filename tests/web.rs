@@ -207,6 +207,41 @@ async fn a_jump_is_heard_at_once_through_mse() {
 }
 
 #[tokio::test]
+async fn choosing_a_song_from_the_queue_plays_it_for_every_listener() {
+    let (_bt, mut ws, mut chrome) = listening("").await;
+    ws.send(json!({"type": "pause"})).await;
+    ws.until("paused", |s| s["playing"] == false).await;
+    let wait = Duration::from_secs(5);
+    chrome.until("the page to pause", wait, "!playing").await;
+    chrome
+        .eval(
+            "const song = queueEl.children[1].querySelector('button.queue-song'); song.focus(); song.click()",
+        )
+        .await;
+    let state = ws
+        .until("the selected song", |s| s["currentIndex"] == 1)
+        .await;
+    assert_eq!(state["playing"], true);
+    assert!(state["positionSec"].as_f64().unwrap() < 1.0);
+    let jump_at = state["jumpAt"].as_f64().unwrap();
+    chrome
+        .until(
+            "the selected song to be current and focused",
+            wait,
+            "queueEl.children[1].getAttribute('aria-current') === 'true' \
+             && document.activeElement === queueEl.children[1].querySelector('button.queue-song')",
+        )
+        .await;
+    chrome
+        .until(
+            "the selected song to be heard",
+            Duration::from_secs(15),
+            &format!("!audio.muted && hearing() >= {jump_at}"),
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn without_mse_a_jump_reconnects_the_stream() {
     let (_bt, mut ws, mut chrome) = listening("delete window.MediaSource;").await;
     assert_eq!(
@@ -348,7 +383,52 @@ async fn the_loop_button_cycles_through_shared_modes() {
 }
 
 #[tokio::test]
-async fn pasted_links_show_in_the_queue() {
+async fn play_next_is_available_for_entries_that_can_move() {
+    let bt = Bt::start(2);
+    let mut ws = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {
+        ws.add(&format!("https://youtu.be/{id}")).await;
+    }
+    ws.until("all entries ready", |s| {
+        (0..3).all(|i| status(s, i) == "ready")
+    })
+    .await;
+    let mut chrome = Chrome::start("").await;
+    chrome
+        .call(
+            true,
+            "Page.navigate",
+            json!({"url": format!("http://{}/", bt.addr)}),
+        )
+        .await;
+    let wait = Duration::from_secs(5);
+    chrome
+        .until("the three entries", wait, "queueEl.children.length === 3")
+        .await;
+    assert_eq!(
+        chrome
+            .eval(
+                "[...queueEl.children].map(row => row.querySelector('button.play-next')?.textContent ?? null)"
+            )
+            .await,
+        json!([null, null, "Play next"]),
+    );
+    chrome
+        .eval("queueEl.children[2].querySelector('button.play-next').click()")
+        .await;
+    chrome
+        .until(
+            "the moved entry next",
+            wait,
+            "queueEl.children[1].querySelector('.title').textContent === 'Song ccccccccccc' \
+             && !queueEl.children[1].querySelector('button.play-next')",
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn entries_can_be_added_and_removed_from_the_page() {
     let (_bt, _ws, mut chrome) = listening("").await;
     let wait = Duration::from_secs(15);
     chrome
@@ -383,4 +463,15 @@ async fn pasted_links_show_in_the_queue() {
         .until("the error", wait, "errorEl.textContent !== ''")
         .await;
     assert_eq!(chrome.eval("queueEl.children.length").await, json!(3));
+    chrome
+        .eval("const remove = queueEl.lastChild.querySelector('button.remove'); remove.focus(); remove.click()")
+        .await;
+    chrome
+        .until(
+            "the entry removed and focus on the previous entry",
+            wait,
+            "queueEl.children.length === 2 && document.activeElement === queueEl.lastChild.querySelector('button.remove')",
+        )
+        .await;
+    assert_eq!(chrome.eval("shuffleBtn.disabled").await, json!(true));
 }

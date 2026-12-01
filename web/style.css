@@ -50,6 +50,33 @@ input {
 #queue li {
   padding: 0.25rem 0;
 }
+#queue .queue-song {
+  width: 100%;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#queue .queue-song:enabled:hover .title {
+  text-decoration: underline;
+}
+#queue .queue-song:disabled {
+  cursor: default;
+}
+#queue .entry {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+#queue .entry > :last-child {
+  white-space: nowrap;
+}
 #queue .title {
   display: block;
 }

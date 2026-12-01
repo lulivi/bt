@@ -88,6 +88,112 @@ async fn pasted_links_play_in_sequence() {
 }
 
 #[tokio::test]
+async fn jumping_to_an_unavailable_or_unknown_entry_leaves_playback_alone() {
+    let bt = Bt::start(60);
+    let mut ws = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    ws.add("https://youtu.be/aaaaaaaaaaa").await;
+    ws.add("https://youtu.be/unavailable").await;
+    let before = ws
+        .until("one ready entry and one error", |s| {
+            status(s, 0) == "ready" && status(s, 1) == "error"
+        })
+        .await;
+    for (uid, mode) in [
+        (before["queue"][1]["uid"].clone(), "queue"),
+        (json!("00000000-0000-0000-0000-000000000000"), "song"),
+    ] {
+        ws.send(json!({"type": "jump", "uid": uid})).await;
+        ws.send(json!({"type": "setLoop", "loop": mode})).await;
+        let state = ws
+            .until("the next command applied", |s| s["loop"] == mode)
+            .await;
+        assert_eq!(state["currentIndex"], 0);
+        assert_eq!(state["playing"], false);
+        assert!(state["jumpAt"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn play_next_reorders_the_shared_queue_and_plays_after_the_current_entry() {
+    let bt = Bt::start(2);
+    let mut ws = bt.ws().await;
+    let mut friend = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {
+        ws.add(&format!("https://youtu.be/{id}")).await;
+    }
+    let ready = ws
+        .until("all entries ready", |s| {
+            (0..3).all(|i| status(s, i) == "ready")
+        })
+        .await;
+    let current = &ready["queue"][0]["uid"];
+    let next = &ready["queue"][2]["uid"];
+
+    ws.send(json!({"type": "playNext", "uid": next})).await;
+    let reordered = friend
+        .until("the moved entry next in the shared queue", |s| {
+            s["queue"][1]["uid"] == *next
+        })
+        .await;
+    assert_eq!(reordered["currentIndex"], 0);
+    assert_eq!(reordered["queue"][0]["uid"], *current);
+    assert_eq!(reordered["playing"], false);
+    assert_eq!(reordered["jumpAt"], Value::Null);
+
+    ws.send(json!({"type": "play"})).await;
+    let playing = friend
+        .until("the moved entry playing", |s| s["currentIndex"] == 1)
+        .await;
+    assert_eq!(playing["queue"][1]["uid"], *next);
+}
+
+#[tokio::test]
+async fn removing_the_current_entry_advances_for_every_listener_and_survives_restart() {
+    let mut bt = Bt::start(60);
+    let mut ws = bt.ws().await;
+    let mut friend = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb"] {
+        ws.add(&format!("https://youtu.be/{id}")).await;
+    }
+    let before = ws
+        .until("both entries ready and paused", |s| {
+            s["playing"] == false && (0..2).all(|i| status(s, i) == "ready")
+        })
+        .await;
+    let removed = &before["queue"][0]["uid"];
+    let next = &before["queue"][1]["uid"];
+    assert_eq!(before["currentIndex"], 0);
+    assert!(before["jumpAt"].is_null());
+
+    ws.send(json!({"type": "remove", "uid": removed})).await;
+    for listener in [&mut ws, &mut friend] {
+        let state = listener
+            .until("only the next entry remains", |s| {
+                s["queue"][0]["uid"] == *next
+            })
+            .await;
+        assert_eq!(state["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(state["currentIndex"], 0);
+        assert_eq!(state["positionSec"], 0.0);
+        assert_eq!(state["playing"], false);
+        assert!(state["jumpAt"].is_number());
+    }
+    bt.saved("the removal saved", |s| {
+        s["queue"].as_array().is_some_and(|q| q.len() == 1) && s["queue"][0]["uid"] == *next
+    })
+    .await;
+    bt.restart(|_| {});
+    let mut ws = bt.ws().await;
+    let restored = ws.recv().await;
+    assert_eq!(restored["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(restored["queue"][0]["uid"], *next);
+    assert_eq!(restored["currentIndex"], 0);
+}
+
+#[tokio::test]
 async fn loop_is_shared_restored_and_restarts_the_queue() {
     let mut bt = Bt::start(2);
     let mut ws = bt.ws().await;
