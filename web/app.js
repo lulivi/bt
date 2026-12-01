@@ -350,6 +350,9 @@ function render(state) {
     progressSample = null;
     trackProgress.disabled = true;
   }
+  const focusedRemove = document.activeElement;
+  const focusedRow = focusedRemove?.closest("#queue li");
+  const focusedIndex = focusedRow ? Array.from(queueEl.children).indexOf(focusedRow) : -1;
   queueEl.replaceChildren(
     ...state.queue.map((entry, i) => {
       const li = document.createElement("li");
@@ -364,10 +367,27 @@ function render(state) {
       const meta = document.createElement("span");
       meta.className = "meta";
       meta.textContent = [formatDuration(entry.duration), entry.status].filter(Boolean).join(" · ");
-      li.append(title, meta);
+      const details = document.createElement("div");
+      details.append(title, meta);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.dataset.uid = entry.uid;
+      remove.setAttribute("aria-label", "Remove " + entry.title);
+      remove.textContent = "✕";
+      remove.addEventListener("click", () => send({ type: "remove", uid: entry.uid }));
+      const row = document.createElement("div");
+      row.className = "entry";
+      row.append(details, remove);
+      li.append(row);
       return li;
     }),
   );
+  if (focusedIndex >= 0) {
+    const remainingIndex = state.queue.findIndex((entry) => entry.uid === focusedRemove.dataset.uid);
+    const index = remainingIndex >= 0 ? remainingIndex : Math.min(focusedIndex, state.queue.length - 1);
+    const button = queueEl.children[index]?.querySelector("button") ?? loopBtn;
+    button.focus({ preventScroll: true });
+  }
 }
 
 document.getElementById("add").addEventListener("submit", (event) => {
