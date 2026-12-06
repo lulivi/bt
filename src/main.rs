@@ -45,6 +45,8 @@ struct App {
     state: watch::Receiver<state::State>,
     /// Stream time, sent with every State.
     clock: radio::Clock,
+    /// The Access links, or `None` to let anyone in.
+    access: Option<Arc<auth::Access>>,
     /// Each Access link's recent adds, shared by all its connections.
     adds: Arc<Mutex<HashMap<uuid::Uuid, Arc<Mutex<AddLimit>>>>>,
 }
@@ -115,6 +117,7 @@ async fn main() -> anyhow::Result<()> {
     let (commands, state) = state::spawn(config, restored, deck, clock.clone(), ended_rx);
     tokio::spawn(persist::save_changes(state_file, state.clone()));
 
+    let access = settings.access.map(Arc::new);
     let mut app = Router::new()
         .route("/stream", get(stream_mp3))
         .route("/ws", get(ws))
@@ -128,17 +131,15 @@ async fn main() -> anyhow::Result<()> {
             commands,
             state,
             clock,
+            access: access.clone(),
             adds: Arc::default(),
         });
-    match settings.access {
+    match access {
         Some(access) => {
             for (name, link) in access.links() {
                 tracing::info!("access link for {name}: {link}");
             }
-            app = app.layer(axum::middleware::from_fn_with_state(
-                Arc::new(access),
-                auth::check,
-            ));
+            app = app.layer(axum::middleware::from_fn_with_state(access, auth::check));
         }
         None => tracing::warn!("no Access links are configured: anyone can use bt"),
     }
@@ -301,6 +302,12 @@ fn adds_of(app: &App, token: Option<Extension<uuid::Uuid>>) -> Arc<Mutex<AddLimi
     }
 }
 
+/// Returns the name of the Listener whose Access link `token` is, if there are Access links.
+fn name_of(app: &App, token: Option<&Extension<uuid::Uuid>>) -> Option<String> {
+    let name = app.access.as_ref()?.name_of(token?.0)?;
+    Some(name.to_owned())
+}
+
 /// Upgrades a request to a Listener's WebSocket.
 ///
 /// Messages over [`MAX_MESSAGE`] bytes are refused. Adds count against the Access link's
@@ -311,9 +318,10 @@ async fn ws(
     token: Option<Extension<uuid::Uuid>>,
 ) -> Response {
     let adds = adds_of(&app, token);
+    let name = name_of(&app, token.as_ref());
     upgrade
         .max_message_size(MAX_MESSAGE)
-        .on_upgrade(|socket| listener(socket, app, adds))
+        .on_upgrade(|socket| listener(socket, app, adds, name))
 }
 
 /// Handles one Listener message sent as the body of `POST /api/cmd`, for when the WebSocket
@@ -327,7 +335,8 @@ async fn api_cmd(
     token: Option<Extension<uuid::Uuid>>,
     body: String,
 ) -> Response {
-    match handle(&app, &adds_of(&app, token), &body).await {
+    let name = name_of(&app, token.as_ref());
+    match handle(&app, &adds_of(&app, token), name, &body).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(SHUTTING_DOWN) => (StatusCode::SERVICE_UNAVAILABLE, SHUTTING_DOWN).into_response(),
         Err(message) => (StatusCode::BAD_REQUEST, message).into_response(),
@@ -337,8 +346,14 @@ async fn api_cmd(
 /// Serves one Listener's WebSocket until it closes.
 ///
 /// Sends the full State on connect and on every change, and handles the messages received, with
-/// `adds` limiting this Listener's adds. Errors go to this Listener only.
-async fn listener(mut socket: WebSocket, mut app: App, adds: Arc<Mutex<AddLimit>>) {
+/// `adds` limiting this Listener's adds. `name` is who the Songs they add are credited to. Errors
+/// go to this Listener only.
+async fn listener(
+    mut socket: WebSocket,
+    mut app: App,
+    adds: Arc<Mutex<AddLimit>>,
+    name: Option<String>,
+) {
     // `changed()` never fires for the value already there, so send it first.
     let mut out = state_msg(&mut app);
     loop {
@@ -356,7 +371,7 @@ async fn listener(mut socket: WebSocket, mut app: App, adds: Arc<Mutex<AddLimit>
                 msg = socket.recv() => {
                     let Some(Ok(msg)) = msg else { return };
                     let Message::Text(text) = msg else { continue };
-                    if let Err(message) = handle(&app, &adds, &text).await {
+                    if let Err(message) = handle(&app, &adds, name.clone(), &text).await {
                         break to_text(&ServerMsg::Error { message });
                     }
                 }
@@ -367,20 +382,25 @@ async fn listener(mut socket: WebSocket, mut app: App, adds: Arc<Mutex<AddLimit>
 
 /// Handles one message from a Listener, sending its command to the state actor.
 ///
-/// Valid adds count against the Listener's `adds`.
+/// Valid adds count against the Listener's `adds` and are credited to `name`.
 ///
 /// # Errors
 ///
 /// Returns the text to show the Listener if the message is unknown, the link isn't a YouTube
 /// video, the Listener is adding too fast or the server is shutting down.
-async fn handle(app: &App, adds: &Mutex<AddLimit>, text: &str) -> Result<(), &'static str> {
+async fn handle(
+    app: &App,
+    adds: &Mutex<AddLimit>,
+    name: Option<String>,
+    text: &str,
+) -> Result<(), &'static str> {
     let cmd = match serde_json::from_str(text).map_err(|_| "Unknown command")? {
         ClientMsg::Add { url } => {
             let id = youtube::video_id(&url).ok_or("That is not a YouTube video link")?;
             if !adds.lock().unwrap().allow(Instant::now()) {
                 return Err("Too many songs added; wait a minute");
             }
-            state::Command::Add(id)
+            state::Command::Add(id, name)
         }
         ClientMsg::Jump { uid } => state::Command::Jump(uid),
         ClientMsg::Remove { uid } => state::Command::Remove(uid),

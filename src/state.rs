@@ -170,6 +170,10 @@ pub struct Entry {
     pub album: Option<String>,
     /// How far it is from being playable.
     pub status: Status,
+    /// The name of the Listener who added it; `None` without Access links or for Entries saved
+    /// before it was recorded. Never sent to Listeners.
+    #[serde(skip)]
+    pub added_by: Option<String>,
     /// The audio to play, once ready; never sent to Listeners.
     #[serde(skip)]
     pub file: Option<PathBuf>,
@@ -192,8 +196,8 @@ pub enum Status {
 /// A Listener's change to the Radio.
 #[derive(Debug)]
 pub enum Command {
-    /// Append a Song; the ID is already validated.
-    Add(String),
+    /// Append a Song; the ID is already validated. Also the name of the Listener adding it.
+    Add(String, Option<String>),
     /// Play the ready Entry with this uid from its start.
     Jump(Uuid),
     /// Remove an Entry by its uid.
@@ -269,8 +273,8 @@ pub fn spawn(
             let mut entry_finished = false;
             tokio::select! {
                 Some(cmd) = commands.recv() => match cmd {
-                    Command::Add(video_id) => {
-                        let uid = actor.add(video_id.clone());
+                    Command::Add(video_id, added_by) => {
+                        let uid = actor.add(video_id.clone(), added_by);
                         _ = job_tx.send((uid, video_id));
                     }
                     Command::Jump(uid) => actor.jump(uid),
@@ -373,10 +377,10 @@ impl Actor {
         }
     }
 
-    /// Appends a pending Entry for `video_id` to the Queue.
+    /// Appends a pending Entry for `video_id`, added by `added_by`, to the Queue.
     ///
     /// Returns its uid.
-    fn add(&mut self, video_id: String) -> Uuid {
+    fn add(&mut self, video_id: String, added_by: Option<String>) -> Uuid {
         let uid = Uuid::new_v4();
         self.state.queue.push(Entry {
             uid,
@@ -386,6 +390,7 @@ impl Actor {
             artists: Vec::new(),
             album: None,
             status: Status::Pending,
+            added_by,
             file: None,
         });
         uid
@@ -649,6 +654,7 @@ mod tests {
                 artists: Vec::new(),
                 album: None,
                 status: Status::Pending,
+                added_by: None,
                 file: None,
             })
             .collect();
