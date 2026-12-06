@@ -22,6 +22,8 @@ struct File {
     cache_dir: Option<String>,
     /// See [`Settings::state_file`].
     state_file: Option<String>,
+    /// See [`Settings::history_dir`].
+    history_dir: Option<String>,
     /// See [`Settings::ffmpeg`].
     ffmpeg: Option<String>,
     /// See [`Settings::ytdlp`].
@@ -42,6 +44,8 @@ pub struct Settings {
     pub cache_dir: PathBuf,
     /// Where the Queue is saved.
     pub state_file: PathBuf,
+    /// Where each Listener's history is kept; unused without Access links.
+    pub history_dir: PathBuf,
     /// The ffmpeg binary.
     pub ffmpeg: String,
     /// The yt-dlp binary.
@@ -54,7 +58,7 @@ pub struct Settings {
 ///
 /// The config file is the one in `BT_CONFIG`, else `bt/config.toml` in the XDG config directory
 /// (`$XDG_CONFIG_HOME`, else `~/.config`); a missing file there means all defaults. The cache and
-/// state file default to `bt` in the XDG data directory (`$XDG_DATA_HOME`, else
+/// state file and history default to `bt` in the XDG data directory (`$XDG_DATA_HOME`, else
 /// `~/.local/share`), or to the working directory without either. Each `BT_*`
 /// variable overrides its key in the file: `BT_ACCESS_TOKENS` replaces the whole `access` table.
 ///
@@ -105,6 +109,8 @@ pub fn load(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Settings> {
         .map_or_else(|| data.join("cache"), |(v, _)| v.into());
     let state_file = pick("BT_STATE_FILE", "state_file", file.state_file)
         .map_or_else(|| data.join("state.json"), |(v, _)| v.into());
+    let history_dir = pick("BT_HISTORY_DIR", "history_dir", file.history_dir)
+        .map_or_else(|| data.join("history"), |(v, _)| v.into());
     let ffmpeg = or(pick("BT_FFMPEG", "ffmpeg", file.ffmpeg), "ffmpeg");
     let ytdlp = or(pick("BT_YTDLP", "ytdlp", file.ytdlp), "yt-dlp");
 
@@ -142,6 +148,7 @@ pub fn load(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Settings> {
         addr,
         cache_dir,
         state_file,
+        history_dir,
         ffmpeg,
         ytdlp,
         access,
@@ -205,6 +212,7 @@ mod tests {
         assert_eq!(s.addr.to_string(), "127.0.0.1:3000");
         assert_eq!(s.cache_dir, PathBuf::from("cache"));
         assert_eq!(s.state_file, PathBuf::from("state.json"));
+        assert_eq!(s.history_dir, PathBuf::from("history"));
         assert_eq!((s.ffmpeg.as_str(), s.ytdlp.as_str()), ("ffmpeg", "yt-dlp"));
         assert!(s.access.is_none());
 

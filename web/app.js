@@ -559,3 +559,10 @@ document.addEventListener("visibilitychange", () => {
 });
 
 connectWs();
+
+// The history only exists with access links: show its link when the server has one for us.
+fetch("/api/history", { method: "HEAD" })
+  .then((res) => {
+    document.getElementById("history").hidden = !res.ok;
+  })
+  .catch(() => {});

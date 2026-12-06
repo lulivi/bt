@@ -11,6 +11,9 @@
 #cache_dir = "/home/<user>/.local/share/bt/cache"
 #state_file = "/home/<user>/.local/share/bt/state.json"
 
+# Each listener's listening history; only used with [access].
+#history_dir = "/home/<user>/.local/share/bt/history"
+
 # The binaries, from PATH by default.
 #ffmpeg = "ffmpeg"
 #ytdlp = "yt-dlp"

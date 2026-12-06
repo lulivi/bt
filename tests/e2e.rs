@@ -729,6 +729,112 @@ async fn adds_are_limited_per_access_link() {
     assert_eq!(posted, (400, "Too many songs added; wait a minute".into()));
 }
 
+/// A second Access link token, for `luis`.
+const OTHER: &str = "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8";
+
+/// Starts `bt` with `lorena`'s [`TOKEN`] and `luis`'s [`OTHER`], and `lorena` adding and playing
+/// the Song `aaaaaaaaaaa`, which lasts 30 s.
+async fn start_two_listeners() -> (Bt, common::Ws) {
+    let bt = Bt::start_with(
+        30,
+        vec![
+            ("BT_ACCESS_TOKENS", format!("lorena:{TOKEN},luis:{OTHER}")),
+            ("BT_PUBLIC_URL", PUBLIC_URL.into()),
+        ],
+    );
+    let cookie = format!("bt_token={TOKEN}");
+    let mut ws = bt
+        .ws_with(&[("cookie", &cookie), ("origin", PUBLIC_URL)])
+        .await;
+    ws.add("https://youtu.be/aaaaaaaaaaa").await;
+    ws.until("the song playing", |s| s["currentIndex"] == 0)
+        .await;
+    (bt, ws)
+}
+
+/// Downloads `/api/history` with `token`'s cookie, waiting (up to 5 s) for at least `min` Plays.
+fn download_history(bt: &Bt, token: &str, min: usize) -> (String, Vec<Value>) {
+    for _ in 0..50 {
+        let (head, body) = get_with(
+            &bt.addr,
+            "/api/history",
+            &format!("Cookie: bt_token={token}\r\n"),
+            2,
+        );
+        if let Ok(plays) = serde_json::from_slice::<Vec<Value>>(&body)
+            && plays.len() >= min
+        {
+            return (head, plays);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("no history with {min} plays");
+}
+
+#[tokio::test]
+async fn each_listener_downloads_only_their_own_plays() {
+    let (bt, _ws) = start_two_listeners().await;
+    // Listen for two seconds, then disconnect.
+    let cookie = format!("Cookie: bt_token={TOKEN}\r\n");
+    let addr = bt.addr.clone();
+    tokio::task::spawn_blocking(move || get_with(&addr, "/stream", &cookie, 32_000))
+        .await
+        .unwrap();
+
+    let (head, plays) = download_history(&bt, TOKEN, 1);
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(head.contains("content-type: application/json"), "{head}");
+    assert!(
+        head.contains("content-disposition: attachment; filename=\"bt-history-lorena.json\""),
+        "{head}"
+    );
+    let play = &plays[0];
+    assert_eq!(plays.len(), 1, "{plays:?}");
+    assert!(
+        (1000..30_000).contains(&play["ms_played"].as_u64().unwrap()),
+        "{play}"
+    );
+    assert_eq!(play["master_metadata_track_name"], "Song aaaaaaaaaaa");
+    assert_eq!(play["master_metadata_album_artist_name"], "First Artist");
+    assert_eq!(play["master_metadata_album_album_name"], "An Album");
+    assert_eq!(play["reason_end"], "logout");
+    assert_eq!(play["platform"], "bt");
+    assert_eq!(play["video_id"], "aaaaaaaaaaa");
+    assert_eq!(play["added_by"], "lorena");
+    assert!(play["ts"].as_str().unwrap().ends_with('Z'), "{play}");
+
+    // luis heard nothing, and has no way to ask for lorena's file.
+    let (head, plays) = download_history(&bt, OTHER, 0);
+    assert!(head.contains("filename=\"bt-history-luis.json\""), "{head}");
+    assert!(plays.is_empty(), "{plays:?}");
+    let (head, _) = get(&bt.addr, "/api/history", 0);
+    assert!(head.starts_with("http/1.1 401"), "{head}");
+}
+
+#[test]
+fn history_is_off_without_access_links() {
+    let bt = Bt::start(2);
+    let (head, _) = get(&bt.addr, "/api/history", 0);
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+}
+
+#[tokio::test]
+async fn stopping_bt_saves_the_plays_in_progress() {
+    let (mut bt, _ws) = start_two_listeners().await;
+    let mut tcp = std::net::TcpStream::connect(&bt.addr).unwrap();
+    std::io::Write::write_all(
+        &mut tcp,
+        format!("GET /stream HTTP/1.1\r\nHost: x\r\nCookie: bt_token={TOKEN}\r\n\r\n").as_bytes(),
+    )
+    .unwrap();
+    let mut heard = vec![0u8; 32_000];
+    std::io::Read::read_exact(&mut tcp, &mut heard).unwrap();
+    assert!(bt.stop("TERM").success());
+    let file = std::fs::read_to_string(bt.dir().join("data/history/lorena.jsonl")).unwrap();
+    let play: Value = serde_json::from_str(file.trim()).unwrap();
+    assert_eq!(play["reason_end"], "logout");
+}
+
 #[test]
 fn runs_from_a_config_file_alone() {
     let bt = Bt::start_with_config(

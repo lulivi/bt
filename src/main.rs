@@ -5,6 +5,7 @@
 
 mod auth;
 mod config;
+mod history;
 mod persist;
 mod radio;
 mod state;
@@ -41,6 +42,8 @@ struct App {
     mp3: broadcast::Sender<radio::Chunk>,
     /// The state actor's inbox.
     commands: mpsc::Sender<state::Command>,
+    /// The Listeners' listening history.
+    history: history::History,
     /// The published State.
     state: watch::Receiver<state::State>,
     /// Stream time, sent with every State.
@@ -114,13 +117,29 @@ async fn main() -> anyhow::Result<()> {
 
     let (ended_tx, ended_rx) = mpsc::unbounded_channel();
     let (mp3, deck, clock) = radio::start(&config.ffmpeg, ended_tx)?;
-    let (commands, state) = state::spawn(config, restored, deck, clock.clone(), ended_rx);
+    let access = settings.access.map(Arc::new);
+    let history = if access.is_some() {
+        std::fs::create_dir_all(&settings.history_dir)
+            .with_context(|| format!("creating {}", settings.history_dir.display()))?;
+        history::History::new(settings.history_dir, clock.clone())
+    } else {
+        tracing::warn!("no Access links: listening history is off");
+        history::History::off()
+    };
+    let (commands, state) = state::spawn(
+        config,
+        restored,
+        deck,
+        clock.clone(),
+        history.clone(),
+        ended_rx,
+    );
     tokio::spawn(persist::save_changes(state_file, state.clone()));
 
-    let access = settings.access.map(Arc::new);
     let mut app = Router::new()
         .route("/stream", get(stream_mp3))
         .route("/ws", get(ws))
+        .route("/api/history", get(api_history))
         .route(
             "/api/cmd",
             post(api_cmd).layer(DefaultBodyLimit::max(MAX_MESSAGE)),
@@ -128,6 +147,7 @@ async fn main() -> anyhow::Result<()> {
         .fallback(get(static_file))
         .with_state(App {
             mp3,
+            history: history.clone(),
             commands,
             state,
             clock,
@@ -155,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
         served = axum::serve(listener, app) => served?,
         signal = stop_signal() => tracing::info!("{}, stopping", signal?),
     }
+    history.close();
     Ok(())
 }
 
@@ -200,12 +221,17 @@ async fn security_headers(mut res: Response) -> Response {
 /// Serves the endless MP3 broadcast.
 ///
 /// `Range` is ignored on purpose: there is no length to satisfy.
-async fn stream_mp3(State(app): State<App>) -> Response {
+async fn stream_mp3(State(app): State<App>, token: Option<Extension<uuid::Uuid>>) -> Response {
+    // The connection is dropped with the body, which ends the Listener's Play.
+    let connection = app.history.connect(name_of(&app, token.as_ref()));
     // A listener that falls behind the broadcast (`Lagged`) is dropped; it reconnects on its own.
-    let chunks = stream::unfold(app.mp3.subscribe(), |mut rx| async move {
-        let chunk = rx.recv().await.ok()?;
-        Some((Ok::<_, std::convert::Infallible>(chunk), rx))
-    });
+    let chunks = stream::unfold(
+        (app.mp3.subscribe(), connection),
+        |(mut rx, c)| async move {
+            let chunk = rx.recv().await.ok()?;
+            Some((Ok::<_, std::convert::Infallible>(chunk), (rx, c)))
+        },
+    );
     (
         [
             (header::CONTENT_TYPE, "audio/mpeg"),
@@ -306,6 +332,36 @@ fn adds_of(app: &App, token: Option<Extension<uuid::Uuid>>) -> Arc<Mutex<AddLimi
 fn name_of(app: &App, token: Option<&Extension<uuid::Uuid>>) -> Option<String> {
     let name = app.access.as_ref()?.name_of(token?.0)?;
     Some(name.to_owned())
+}
+
+/// Serves the caller's own listening history as a JSON file to download.
+///
+/// The caller is the owner of the cookie's Access link; there is no way to ask for another
+/// Listener's. Answers 404 when there are no Access links.
+async fn api_history(State(app): State<App>, token: Option<Extension<uuid::Uuid>>) -> Response {
+    let Some(name) = name_of(&app, token.as_ref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let history = app.history.clone();
+    let plays = {
+        let name = name.clone();
+        tokio::task::spawn_blocking(move || history.read(&name)).await
+    };
+    let Ok(Some(plays)) = plays else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"bt-history-{name}.json\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        serde_json::to_vec(&plays).expect("serializable"),
+    )
+        .into_response()
 }
 
 /// Upgrades a request to a Listener's WebSocket.

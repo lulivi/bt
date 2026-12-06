@@ -124,6 +124,7 @@ impl Bt {
             ("BT_ADDR", "addr", addr.to_string()),
             ("BT_CACHE_DIR", "cache_dir", path(dir, "cache")),
             ("BT_STATE_FILE", "state_file", path(dir, "data/state.json")),
+            ("BT_HISTORY_DIR", "history_dir", path(dir, "data/history")),
             ("BT_YTDLP", "ytdlp", fake.into()),
         ];
         let xdg = dir.path().join("config");

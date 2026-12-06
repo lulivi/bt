@@ -9,6 +9,7 @@ Each setting also has a `BT_*` environment variable, which overrides it.
 | `addr` | `BT_ADDR` | `127.0.0.1:3000` | Address the app listens on |
 | `cache_dir` | `BT_CACHE_DIR` | `~/.local/share/bt/cache` | Downloaded audio; safe to delete, songs download again |
 | `state_file` | `BT_STATE_FILE` | `~/.local/share/bt/state.json` | The queue, saved after every change and restored (paused) on startup |
+| `history_dir` | `BT_HISTORY_DIR` | `~/.local/share/bt/history` | Each listener's [listening history](access.md#listening-history); only used with access links |
 | `ffmpeg` | `BT_FFMPEG` | `ffmpeg` (from `PATH`) | ffmpeg binary |
 | `ytdlp` | `BT_YTDLP` | `yt-dlp` (from `PATH`) | yt-dlp binary |
 | `public_url` | `BT_PUBLIC_URL` | — | The origin listeners open, e.g. `https://bt.example.com` (no path: bt runs at the root of its host); required with access links |

@@ -35,6 +35,10 @@ _Avoid_: Player, station
 A person with a browser connected to the Radio.
 _Avoid_: User, client
 
+**Play**:
+One Listener hearing one Entry, from when they start hearing it until it ends or they leave. A Listener's Plays are their listening history.
+_Avoid_: Stream, session
+
 **Tuned in**:
 A Listener whose browser is playing the Radio. A Listener can tune out (stop hearing it) and tune back in, always at the live moment, never where they left off.
 _Avoid_: Local pause

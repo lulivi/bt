@@ -22,6 +22,7 @@ ENV PATH=/opt/yt-dlp:$PATH \
     BT_ADDR=0.0.0.0:3000 \
     BT_CACHE_DIR=/data/cache \
     BT_STATE_FILE=/data/state.json \
+    BT_HISTORY_DIR=/data/history \
     XDG_CACHE_HOME=/tmp/cache
 VOLUME /data
 EXPOSE 3000
