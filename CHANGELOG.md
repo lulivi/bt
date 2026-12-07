@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/lulivi/bt/compare/v0.1.0...v0.1.1) - 2026-12-07
+
+### Added
+
+- download your own listening history ([#54](https://github.com/lulivi/bt/pull/54))
+- lock-screen controls ([#53](https://github.com/lulivi/bt/pull/53))
+- show and save song artists and album ([#51](https://github.com/lulivi/bt/pull/51))
+- jump to a song in the queue ([#50](https://github.com/lulivi/bt/pull/50))
+- add play next to the queue ([#52](https://github.com/lulivi/bt/pull/52))
+- remove songs from the queue ([#49](https://github.com/lulivi/bt/pull/49))
+- run bt in Docker ([#46](https://github.com/lulivi/bt/pull/46))
+- add security headers, limit adds and serve fresh web files ([#45](https://github.com/lulivi/bt/pull/45))
+- read settings from a config file ([#43](https://github.com/lulivi/bt/pull/43))
+- add queue and song looping ([#44](https://github.com/lulivi/bt/pull/44))
+- hear jumps immediately on phones ([#38](https://github.com/lulivi/bt/pull/38))
+- require an access link ([#41](https://github.com/lulivi/bt/pull/41))
+
 ## [0.1.0](https://github.com/lulivi/bt/releases/tag/v0.1.0) - 2026-11-26
 
 ### Added
