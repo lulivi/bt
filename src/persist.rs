@@ -29,6 +29,9 @@ pub struct Saved {
     queue: Vec<SavedEntry>,
     /// Position of the Current entry in `queue`; `None` when idle.
     current_index: Option<usize>,
+    /// Where new playback starts when idle, if recorded by this version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_from: Option<usize>,
     /// What repeats when the Current entry finishes.
     #[serde(default, deserialize_with = "LoopMode::read")]
     r#loop: LoopMode,
@@ -77,6 +80,7 @@ impl From<&State> for Saved {
         Saved {
             queue: queue.collect(),
             current_index: state.current_index,
+            idle_from: state.current_index.is_none().then_some(state.idle_from),
             r#loop: state.r#loop,
         }
     }
@@ -106,10 +110,26 @@ impl Saved {
                 file,
             }
         };
+        let queue: Vec<_> = self.queue.into_iter().map(restored).collect();
+        let idle_from = self
+            .idle_from
+            .unwrap_or_else(|| {
+                self.current_index.map_or_else(
+                    || {
+                        queue
+                            .iter()
+                            .position(|entry| entry.status == Status::Pending)
+                            .unwrap_or(queue.len())
+                    },
+                    |i| i + 1,
+                )
+            })
+            .min(queue.len());
         State {
-            playing: self.queue.is_empty(),
-            queue: self.queue.into_iter().map(restored).collect(),
+            playing: queue.is_empty(),
+            queue,
             current_index: self.current_index,
+            idle_from,
             r#loop: self.r#loop,
             jump_at: None, // stream time starts over
             ..State::default()

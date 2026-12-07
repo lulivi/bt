@@ -6,15 +6,20 @@
 //! One task owns the Queue, applies commands one at a time and publishes every new State. It
 //! also tells the mixer what to play.
 
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::{AbortHandle, Abortable};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use rand::RngExt;
 use serde::{Deserialize, Deserializer, Serialize};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+use crate::cache::Cache;
 use crate::history::{History, Reason, Track};
 use crate::radio::{Clock, Deck, Decoder};
 use crate::youtube;
@@ -27,6 +32,9 @@ pub struct State {
     pub queue: Vec<Entry>,
     /// Position of the Current entry in `queue`; `None` when idle.
     pub current_index: Option<usize>,
+    /// Where to look for new work when idle, after the Entries that already played.
+    #[serde(skip)]
+    pub idle_from: usize,
     /// Whether the Radio is not paused; it can be true while idle.
     pub playing: bool,
     /// What repeats when the Current entry finishes.
@@ -117,11 +125,17 @@ impl State {
         };
         let removed_current = self.current_index == Some(index);
         if removed_current {
-            let target = after(&ready(&self.queue), index, self.r#loop == LoopMode::Queue);
+            let target = after(
+                &available(&self.queue),
+                index,
+                self.r#loop == LoopMode::Queue,
+            );
             self.current_index = target.filter(|&i| i != index);
+            self.idle_from = index + 1;
         }
         self.queue.remove(index);
         self.current_index = self.current_index.map(|i| i - usize::from(i > index));
+        self.idle_from -= usize::from(index < self.idle_from);
         removed_current
     }
 
@@ -180,13 +194,23 @@ pub struct Entry {
     pub file: Option<PathBuf>,
 }
 
+impl Entry {
+    /// Applies metadata as soon as it is available.
+    fn describe(&mut self, metadata: &youtube::Metadata) {
+        self.title.clone_from(&metadata.title);
+        self.duration = metadata.duration;
+        self.artists.clone_from(&metadata.artists);
+        self.album.clone_from(&metadata.album);
+    }
+}
+
 /// How far an Entry is from being playable.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     /// Waiting for the worker, which a restored Entry without audio does again.
     Pending,
-    /// The metadata is known and the audio is being downloaded.
+    /// The worker is fetching the Song.
     Downloading,
     /// The audio can be played.
     Ready,
@@ -199,7 +223,7 @@ pub enum Status {
 pub enum Command {
     /// Append a Song; the ID is already validated. Also the name of the Listener adding it.
     Add(String, Option<String>),
-    /// Play the ready Entry with this uid from its start.
+    /// Play the Entry with this uid from its start, fetching audio if needed.
     Jump(Uuid),
     /// Remove an Entry by its uid.
     Remove(Uuid),
@@ -207,9 +231,9 @@ pub enum Command {
     Play,
     /// Broadcast silence until `Play`.
     Pause,
-    /// Move to the following ready Entry, as in [`next`].
+    /// Move to the following available Entry, as in [`next`].
     Next,
-    /// Restart the Current entry or move to the preceding ready one, as in [`prev`].
+    /// Restart the Current entry or move to the preceding available one, as in [`prev`].
     Prev,
     /// Shuffle the Entries after the Current entry.
     Shuffle,
@@ -223,16 +247,6 @@ pub enum Command {
     Seek(f64),
 }
 
-/// What the yt-dlp worker reports back.
-enum Fetched {
-    /// The metadata of the Entry with this uid.
-    Metadata(Uuid, youtube::Metadata),
-    /// The Entry's audio is being downloaded.
-    Downloading(Uuid),
-    /// The Entry's audio file, or why it couldn't be fetched.
-    Done(Uuid, anyhow::Result<PathBuf>),
-}
-
 /// The programs and the directory the actor uses.
 pub struct Config {
     /// The ffmpeg binary.
@@ -241,9 +255,13 @@ pub struct Config {
     pub ytdlp: String,
     /// Where audio is downloaded.
     pub cache_dir: PathBuf,
+    /// Maximum bytes of cached audio outside the protection of the prefetch window.
+    pub cache_max_bytes: u64,
+    /// Maximum concurrent Song downloads.
+    pub download_concurrency: NonZeroUsize,
 }
 
-/// Spawns the state actor and its yt-dlp worker.
+/// Spawns the state actor and the downloads it schedules.
 ///
 /// The actor starts from `state`, plays through `deck` and moves on when an Entry's uid arrives
 /// on `ended`. Plays are recorded in `history`. Returns its command inbox and the published [`State`].
@@ -256,59 +274,40 @@ pub fn spawn(
     mut ended: mpsc::UnboundedReceiver<Uuid>,
 ) -> (mpsc::Sender<Command>, watch::Receiver<State>) {
     let (cmd_tx, mut commands) = mpsc::channel(64);
-    let (fetch_tx, mut fetched) = mpsc::unbounded_channel();
-    let (job_tx, jobs) = mpsc::unbounded_channel();
-    tokio::spawn(worker(config.ytdlp, config.cache_dir, jobs, fetch_tx));
-
+    let (metadata_tx, mut metadata) = mpsc::unbounded_channel::<(String, Arc<youtube::Metadata>)>();
+    let mut downloads = FuturesUnordered::new();
     let mut actor = Actor {
         state,
         ffmpeg: config.ffmpeg,
         deck,
         clock,
         history,
+        cache: Cache::open(&config.cache_dir, config.cache_max_bytes),
+        fetching: HashMap::new(),
     };
-    actor.resume(&job_tx);
+    if actor.state.current_index.is_some() {
+        actor.load(actor.state.current_index, Reason::EndPlay);
+    }
     actor.state.position_sec = actor.played().as_secs_f64();
     actor.state.at = actor.clock.now();
     let (state_tx, state_rx) = watch::channel(actor.state.clone());
     tokio::spawn(async move {
+        let mut entry_finished = false;
         loop {
-            let mut entry_finished = false;
-            tokio::select! {
-                Some(cmd) = commands.recv() => match cmd {
-                    Command::Add(video_id, added_by) => {
-                        let uid = actor.add(video_id.clone(), added_by);
-                        _ = job_tx.send((uid, video_id));
-                    }
-                    Command::Jump(uid) => actor.jump(uid),
-                    Command::Remove(uid) => {
-                        if actor.state.remove(uid) {
-                            actor.load(actor.state.current_index, Reason::EndPlay);
-                            actor.state.jump_at = Some(actor.clock.now());
-                        }
-                    }
-                    Command::Play => actor.set_playing(true),
-                    Command::Pause => actor.set_playing(false),
-                    Command::Next => {
-                        let target = next(&ready(&actor.state.queue), actor.state.current_index);
-                        actor.load(target, Reason::FwdBtn);
-                        actor.state.jump_at = Some(actor.clock.now());
-                    }
-                    Command::Prev => {
-                        let target =
-                            prev(&ready(&actor.state.queue), actor.state.current_index, actor.played());
-                        actor.load(target, Reason::BackBtn);
-                        actor.state.jump_at = Some(actor.clock.now());
-                    }
-                    Command::Shuffle => actor.state.shuffle_upcoming(&mut rand::rng()),
-                    Command::PlayNext(uid) => actor.state.play_next(uid),
-                    Command::SetLoop(mode) => actor.state.r#loop = mode,
-                    Command::CycleLoop => actor.state.r#loop = actor.state.r#loop.cycle(),
-                    Command::Seek(position_sec) => actor.seek(position_sec),
-                },
-                Some(event) = fetched.recv() => actor.fetched(event),
-                Some(uid) = ended.recv() => entry_finished = actor.ended(uid),
-                else => break,
+            actor.activate_idle();
+            actor.trim_cache();
+            for (id, cached) in actor.prefetch(config.download_concurrency.get()) {
+                let (handle, registration) = AbortHandle::new_pair();
+                actor.fetching.insert(id.clone(), handle);
+                let download = fetch(
+                    config.ytdlp.clone(),
+                    config.cache_dir.clone(),
+                    id.clone(),
+                    cached,
+                    metadata_tx.clone(),
+                );
+                downloads
+                    .push(async move { (id, Abortable::new(download, registration).await.ok()) });
             }
             state_tx.send_if_modified(|published| {
                 // Replaying the same Entry needs a fresh position sample.
@@ -320,33 +319,63 @@ pub fn spawn(
                 published.clone_from(&actor.state);
                 true
             });
+            entry_finished = false;
+            tokio::select! {
+                Some(cmd) = commands.recv() => match cmd {
+                    Command::Add(video_id, added_by) => actor.add(video_id, added_by),
+                    Command::Jump(uid) => actor.jump(uid),
+                    Command::Remove(uid) => {
+                        if actor.state.remove(uid) {
+                            actor.load(actor.state.current_index, Reason::EndPlay);
+                            actor.state.jump_at = Some(actor.clock.now());
+                        }
+                    }
+                    Command::Play => actor.set_playing(true),
+                    Command::Pause => actor.set_playing(false),
+                    Command::Next => {
+                        let target = next(&available(&actor.state.queue), actor.state.current_index);
+                        actor.load(target, Reason::FwdBtn);
+                        actor.state.jump_at = Some(actor.clock.now());
+                    }
+                    Command::Prev => {
+                        let target =
+                            prev(&available(&actor.state.queue), actor.state.current_index, actor.played());
+                        actor.load(target, Reason::BackBtn);
+                        actor.state.jump_at = Some(actor.clock.now());
+                    }
+                    Command::Shuffle => actor.state.shuffle_upcoming(&mut rand::rng()),
+                    Command::PlayNext(uid) => actor.state.play_next(uid),
+                    Command::SetLoop(mode) => actor.state.r#loop = mode,
+                    Command::CycleLoop => actor.state.r#loop = actor.state.r#loop.cycle(),
+                    Command::Seek(position_sec) => actor.seek(position_sec),
+                },
+                Some((id, metadata)) = metadata.recv() => actor.describe(&id, &metadata),
+                Some((id, result)) = downloads.next(), if !downloads.is_empty() => actor.fetched(&id, result),
+                Some(uid) = ended.recv() => entry_finished = actor.ended(uid),
+                else => break,
+            }
         }
     });
     (cmd_tx, state_rx)
 }
 
-/// Fetches metadata and audio for the Entries received on `jobs`.
-///
-/// Works on one Entry at a time, in the order received, and reports progress on `out`.
-async fn worker(
+/// Fetches one Song, reusing cached audio when there is any.
+async fn fetch(
     ytdlp: String,
     cache_dir: PathBuf,
-    mut jobs: mpsc::UnboundedReceiver<(Uuid, String)>,
-    out: mpsc::UnboundedSender<Fetched>,
-) {
-    while let Some((uid, id)) = jobs.recv().await {
-        let result = async {
-            let meta = youtube::metadata(&ytdlp, &id).await?;
-            _ = out.send(Fetched::Metadata(uid, meta));
-            _ = out.send(Fetched::Downloading(uid));
-            youtube::download(&ytdlp, &cache_dir, &id).await
+    id: String,
+    cached: Option<PathBuf>,
+    progress: mpsc::UnboundedSender<(String, Arc<youtube::Metadata>)>,
+) -> anyhow::Result<(Arc<youtube::Metadata>, PathBuf)> {
+    let metadata = Arc::new(youtube::metadata(&ytdlp, &id).await?);
+    let file = match cached {
+        Some(file) if file.is_file() => file,
+        _ => {
+            _ = progress.send((id.clone(), metadata.clone()));
+            youtube::download(&ytdlp, &cache_dir, &id).await?
         }
-        .await;
-        if let Err(e) = &result {
-            tracing::warn!("{id}: {e:#}");
-        }
-        _ = out.send(Fetched::Done(uid, result));
-    }
+    };
+    Ok((metadata, file))
 }
 
 /// The state actor's data: the [`State`] it owns and what it needs to play it.
@@ -361,34 +390,91 @@ struct Actor {
     clock: Clock,
     /// Where the Listeners' Plays are recorded.
     history: History,
+    /// Indexed audio files and their eviction order.
+    cache: Cache,
+    /// Song IDs with in-flight downloads, so repeated Entries share a job.
+    fetching: HashMap<String, AbortHandle>,
 }
 
 /// How commands, the worker and the mixer change the [`State`].
 impl Actor {
-    /// Resumes from a restored [`State`].
-    ///
-    /// Sends every pending Entry to the worker through `jobs`, in Queue order, and loads the
-    /// Current entry. If that one has no audio yet, it stays current and [`Actor::fetched`]
-    /// loads it later.
-    fn resume(&mut self, jobs: &mpsc::UnboundedSender<(Uuid, String)>) {
-        for entry in &self.state.queue {
-            if entry.status == Status::Pending {
-                _ = jobs.send((entry.uid, entry.video_id.clone()));
+    /// The Current entry and the two following available Entries, or the first three
+    /// waiting to play when idle. Queue loop also prefetches across the end.
+    fn window(&self) -> impl Iterator<Item = usize> + '_ {
+        let start = self.state.current_index.unwrap_or(self.state.idle_from);
+        let wrap = self.state.current_index.is_some() && self.state.r#loop == LoopMode::Queue;
+        (start..self.state.queue.len())
+            .chain((0..start).take(if wrap { start } else { 0 }))
+            .filter(|&i| self.state.queue[i].status != Status::Error)
+            .take(3)
+    }
+
+    /// Starts the first waiting Entry as soon as its audio is ready.
+    fn activate_idle(&mut self) {
+        if self.state.current_index.is_none() {
+            let first = self.window().next();
+            if let Some(first) = first
+                && self.state.queue[first].status == Status::Ready
+            {
+                self.load(Some(first), Reason::EndPlay);
             }
-        }
-        let current = self.state.current_index;
-        if current.is_some_and(|i| self.state.queue[i].file.is_some()) {
-            self.load(current, Reason::EndPlay);
         }
     }
 
+    /// Evicts old audio and makes every Entry referencing it fetchable again.
+    fn trim_cache(&mut self) {
+        let protected = self
+            .window()
+            .map(|i| self.state.queue[i].video_id.as_str())
+            .collect();
+        let evicted = self.cache.trim(&protected);
+        if !evicted.is_empty() {
+            for entry in &mut self.state.queue {
+                if entry
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| evicted.contains(file) || !file.is_file())
+                {
+                    entry.file = None;
+                    entry.status = Status::Pending;
+                }
+            }
+        }
+    }
+
+    /// Cancels work outside the window and selects new jobs in playback order.
+    fn prefetch(&mut self, concurrency: usize) -> Vec<(String, Option<PathBuf>)> {
+        let window: Vec<_> = self.window().map(|i| &self.state.queue[i]).collect();
+        for (id, handle) in &self.fetching {
+            if !window.iter().any(|entry| &entry.video_id == id) {
+                handle.abort();
+            }
+        }
+
+        let mut selected = HashSet::new();
+        let jobs: Vec<_> = window
+            .into_iter()
+            .filter(|entry| {
+                entry.status == Status::Pending
+                    && !self.fetching.contains_key(&entry.video_id)
+                    && selected.insert(entry.video_id.clone())
+            })
+            .take(concurrency.saturating_sub(self.fetching.len()))
+            .map(|entry| (entry.video_id.clone(), self.cache.find(&entry.video_id)))
+            .collect();
+
+        for entry in &mut self.state.queue {
+            if entry.status == Status::Pending && selected.contains(&entry.video_id) {
+                entry.status = Status::Downloading;
+            }
+        }
+        jobs
+    }
+
     /// Appends a pending Entry for `video_id`, added by `added_by`, to the Queue.
-    ///
-    /// Returns its uid.
-    fn add(&mut self, video_id: String, added_by: Option<String>) -> Uuid {
-        let uid = Uuid::new_v4();
+    fn add(&mut self, video_id: String, added_by: Option<String>) {
         self.state.queue.push(Entry {
-            uid,
+            uid: Uuid::new_v4(),
             title: video_id.clone(),
             video_id,
             duration: None,
@@ -398,51 +484,51 @@ impl Actor {
             added_by,
             file: None,
         });
-        uid
     }
 
-    /// Applies what the worker reports about an Entry.
-    ///
-    /// An Entry that becomes ready is loaded if the Radio is idle or it already is the Current
-    /// entry (restored without its audio). If the Current entry fails, the Radio moves on to
-    /// the next ready one, or goes idle.
-    fn fetched(&mut self, event: Fetched) {
-        let uid = match &event {
-            Fetched::Metadata(uid, _) | Fetched::Downloading(uid) | Fetched::Done(uid, _) => *uid,
-        };
-        let Some(index) = self.state.queue.iter().position(|e| e.uid == uid) else {
-            return;
-        };
-        let entry = &mut self.state.queue[index];
-        match event {
-            Fetched::Metadata(_, meta) => {
-                entry.title = meta.title;
-                entry.duration = meta.duration;
-                entry.artists = meta.artists;
-                entry.album = meta.album;
+    /// Shows the Song's metadata while its audio downloads.
+    fn describe(&mut self, id: &str, metadata: &youtube::Metadata) {
+        for entry in &mut self.state.queue {
+            if entry.video_id == id && entry.status == Status::Downloading {
+                entry.describe(metadata);
             }
-            Fetched::Downloading(_) => entry.status = Status::Downloading,
-            Fetched::Done(_, Ok(file)) => {
-                entry.status = Status::Ready;
-                entry.file = Some(file);
-                if self
-                    .state
-                    .current_index
-                    .is_none_or(|current| current == index)
-                {
-                    // Idle: this Entry becomes current. Paused, it waits for `play`.
-                    self.load(Some(index), Reason::EndPlay);
+        }
+    }
+
+    /// Applies a finished or cancelled fetch to all Entries for this Song.
+    fn fetched(
+        &mut self,
+        id: &str,
+        result: Option<anyhow::Result<(Arc<youtube::Metadata>, PathBuf)>>,
+    ) {
+        self.fetching.remove(id);
+        if let Some(result) = &result {
+            match result {
+                Ok((_, file)) => self.cache.insert(file),
+                Err(error) => tracing::warn!("{id}: {error:#}"),
+            }
+        }
+
+        let mut current_fetched = false;
+        for (i, entry) in self.state.queue.iter_mut().enumerate() {
+            if entry.video_id != id || entry.status == Status::Ready {
+                continue;
+            }
+            match &result {
+                Some(Ok((metadata, file))) => {
+                    entry.describe(metadata);
+                    entry.file = Some(file.clone());
+                    entry.status = Status::Ready;
                 }
+                Some(Err(_)) => entry.status = Status::Error,
+                None if entry.status == Status::Downloading => entry.status = Status::Pending,
+                None => {}
             }
-            Fetched::Done(_, Err(_)) => {
-                entry.status = Status::Error;
-                if self.state.current_index == Some(index) {
-                    self.load(
-                        after(&ready(&self.state.queue), index, false),
-                        Reason::EndPlay,
-                    );
-                }
-            }
+            current_fetched |= result.is_some() && self.state.current_index == Some(i);
+        }
+
+        if current_fetched {
+            self.load(self.state.current_index, Reason::EndPlay);
         }
     }
 
@@ -473,47 +559,70 @@ impl Actor {
         }
         let target = match self.state.r#loop {
             LoopMode::Song => Some(current),
-            mode => after(&ready(&self.state.queue), current, mode == LoopMode::Queue),
+            mode => after(
+                &available(&self.state.queue),
+                current,
+                mode == LoopMode::Queue,
+            ),
         };
         self.load(target, Reason::TrackDone);
         true
     }
 
-    /// Makes `index` the Current entry and loads it from the start.
-    ///
-    /// Goes idle with `None`, or if the Entry has no audio or its decoder doesn't start. The
-    /// Listeners' Plays of the previous Entry end for `reason`.
-    fn load(&mut self, index: Option<usize>, reason: Reason) {
-        let decoder = index.and_then(|i| self.open_decoder(i, Duration::ZERO));
-        self.state.current_index = index.filter(|_| decoder.is_some());
-        self.replace_decoder(decoder);
-        self.begin_plays(reason);
-    }
+    /// Selects an Entry and starts its decoder if its audio is ready. A pending
+    /// Current entry stays selected while its audio is fetched.
+    fn load(&mut self, mut index: Option<usize>, reason: Reason) {
+        let decoder = loop {
+            let Some(i) = index else {
+                break None;
+            };
+            let entry = &mut self.state.queue[i];
+            if entry.status == Status::Ready {
+                if let Some(file) = &entry.file
+                    && file.is_file()
+                {
+                    if let Some(decoder) = self.open_decoder(i, Duration::ZERO) {
+                        if let Some(file) = &self.state.queue[i].file {
+                            self.cache.touch(file);
+                        }
+                        break Some(decoder);
+                    }
+                    self.state.queue[i].status = Status::Error;
+                } else {
+                    entry.status = Status::Pending;
+                    entry.file = None;
+                }
+            }
+            if self.state.queue[i].status != Status::Error {
+                break None;
+            }
+            index = after(
+                &available(&self.state.queue),
+                i,
+                self.state.r#loop == LoopMode::Queue,
+            );
+        };
 
-    /// Ends the Plays of the previous Entry for `reason` and starts those of the Current entry.
-    fn begin_plays(&self, reason: Reason) {
-        let track = self
-            .state
-            .current_index
+        self.state.current_index = index;
+        self.state.idle_from = index.map_or(self.state.queue.len(), |i| i + 1);
+        let track = decoder
+            .as_ref()
+            .and(index)
             .map(|i| Track::from(&self.state.queue[i]));
+        self.replace_decoder(decoder);
         self.history.begin(track, self.state.playing, reason);
     }
 
-    /// Plays the requested ready Entry from its start, including when paused.
+    /// Plays the requested available Entry from its start, including when paused.
     fn jump(&mut self, uid: Uuid) {
-        let Some(index) = self
+        if let Some(index) = self
             .state
             .queue
             .iter()
-            .position(|entry| entry.uid == uid && entry.status == Status::Ready)
-        else {
-            return;
-        };
-        if let Some(decoder) = self.open_decoder(index, Duration::ZERO) {
-            self.state.current_index = Some(index);
+            .position(|entry| entry.uid == uid && entry.status != Status::Error)
+        {
             self.state.playing = true;
-            self.replace_decoder(Some(decoder));
-            self.begin_plays(Reason::EndPlay);
+            self.load(Some(index), Reason::EndPlay);
             self.state.jump_at = Some(self.clock.now());
         }
     }
@@ -559,12 +668,12 @@ fn seek_position(position_sec: f64, duration: Option<f64>) -> Option<Duration> {
     Duration::try_from_secs_f64(position_sec.clamp(0.0, duration)).ok()
 }
 
-/// Returns whether each Entry of `queue` is ready.
-fn ready(queue: &[Entry]) -> Vec<bool> {
-    queue.iter().map(|e| e.status == Status::Ready).collect()
+/// Returns whether each Entry can be played or fetched.
+fn available(queue: &[Entry]) -> Vec<bool> {
+    queue.iter().map(|e| e.status != Status::Error).collect()
 }
 
-/// Returns the next ready Entry, optionally starting over at the end of the Queue.
+/// Returns the next available Entry, optionally starting over at the end of the Queue.
 fn after(ready: &[bool], current: usize, wrap: bool) -> Option<usize> {
     let following = (current + 1..ready.len()).find(|&i| ready[i]);
     if wrap && following.is_none() {
@@ -575,8 +684,8 @@ fn after(ready: &[bool], current: usize, wrap: bool) -> Option<usize> {
 
 /// Returns the Entry to play on `next`.
 ///
-/// That is the following ready Entry, wrapping to the first; from idle, the first ready one.
-/// With only the Current entry ready, that one restarts.
+/// That is the following available Entry, wrapping to the first; from idle, the first available one.
+/// With only the Current entry available, that one restarts.
 fn next(ready: &[bool], current: Option<usize>) -> Option<usize> {
     match current {
         None => ready.iter().position(|&r| r),
@@ -590,7 +699,7 @@ const RESTART_AFTER: Duration = Duration::from_secs(3);
 /// Returns the Entry to play on `prev`.
 ///
 /// If the Current entry has `played` for longer than [`RESTART_AFTER`], it restarts. Otherwise
-/// it is the preceding ready Entry, wrapping to the last; from idle, the last ready one.
+/// it is the preceding available Entry, wrapping to the last; from idle, the last available one.
 fn prev(ready: &[bool], current: Option<usize>, played: Duration) -> Option<usize> {
     let n = ready.len();
     match current {
@@ -710,7 +819,7 @@ mod tests {
 
     #[test]
     fn removing_before_at_or_after_the_current_entry_updates_its_index() {
-        for (removed, index, current) in [(0, 1, 2), (2, 3, 4), (4, 2, 2)] {
+        for (removed, index, current) in [(0, 1, 2), (2, 2, 3), (4, 2, 2)] {
             let mut state = queue_state(Some(2));
             for i in [0, 2, 4] {
                 state.queue[i].status = Status::Ready;

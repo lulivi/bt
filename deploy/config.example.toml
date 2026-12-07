@@ -11,6 +11,10 @@
 #cache_dir = "/home/<user>/.local/share/bt/cache"
 #state_file = "/home/<user>/.local/share/bt/state.json"
 
+# Audio cache budget in MiB, and maximum simultaneous Song downloads.
+#cache_max_mb = 1024
+#download_concurrency = 1
+
 # Each listener's listening history; only used with [access].
 #history_dir = "/home/<user>/.local/share/bt/history"
 
