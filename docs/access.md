@@ -20,4 +20,4 @@ Wrong links aren't rate-limited: a token is a random UUID, too many possibilitie
 
 ## Behind a reverse proxy
 
-`public_url` must be exactly the origin listeners type (scheme, host and port), because `/ws` only accepts pages loaded from it. If the page loads but never connects, the WebSocket is getting a 403: check that `public_url` matches the address bar. Locally, open `http://localhost:3000`, not `http://127.0.0.1:3000`, if that's what `public_url` says. Your proxy's access log records the access links people open (`/?token=<uuid>`), so keep it private too, or have the proxy leave the query string out.
+`public_url` must be exactly the origin listeners type (scheme, host and port), because `/ws` and `/api/cmd` only accept pages loaded from it. If the page loads but never connects, the WebSocket is getting a 403: check that `public_url` matches the address bar. Locally, open `http://localhost:3000`, not `http://127.0.0.1:3000`, if that's what `public_url` says. Your proxy's access log records the access links people open (`/?token=<uuid>`), so keep it private too, or have the proxy leave the query string out.

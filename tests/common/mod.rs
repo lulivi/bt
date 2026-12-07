@@ -331,3 +331,23 @@ pub fn get_with(addr: &str, path: &str, headers: &str, body_bytes: usize) -> (St
         }
     }
 }
+
+/// Sends `body` to `POST /api/cmd`, with extra raw header lines `headers` (each ending in `\r\n`).
+///
+/// Returns the status code and the response body.
+pub fn post_cmd(addr: &str, headers: &str, body: &str) -> (u16, String) {
+    let mut tcp = TcpStream::connect(addr).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(
+        tcp,
+        "POST /api/cmd HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut res = String::new();
+    tcp.read_to_string(&mut res).expect("read response");
+    let (head, body) = res.split_once("\r\n\r\n").expect("a full response");
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok());
+    (status.expect("a status line"), body.into())
+}
