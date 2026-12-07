@@ -56,6 +56,14 @@ impl Access {
             .map(|(name, token)| (name.as_str(), format!("{}/?token={token}", self.origin)))
     }
 
+    /// Returns the name of the person `token` was given to; `token` is already granted.
+    pub fn name_of(&self, token: Uuid) -> Option<&str> {
+        self.tokens
+            .iter()
+            .find(|(_, t)| *t == token)
+            .map(|(name, _)| name.as_str())
+    }
+
     /// Checks whether `token` is a configured one.
     ///
     /// `token` is compared in constant time against every configured token, so the time taken
@@ -134,8 +142,8 @@ pub fn token(name: &str, s: &str) -> anyhow::Result<Uuid> {
 ///
 /// # Errors
 ///
-/// Fails if there are no entries, an entry has a blank name, or a name or token appears twice.
-/// Errors never include a UUID.
+/// Fails if there are no entries, a name is blank or has anything but letters, digits, `-` and
+/// `_` (names become file names), or a name or token appears twice. Errors never include a UUID.
 pub fn validate(tokens: &[(String, Uuid)]) -> anyhow::Result<()> {
     if tokens.is_empty() {
         bail!("no entries");
@@ -143,6 +151,12 @@ pub fn validate(tokens: &[(String, Uuid)]) -> anyhow::Result<()> {
     for (i, (name, token)) in tokens.iter().enumerate() {
         if name.trim().is_empty() {
             bail!("entry {} has no name", i + 1);
+        }
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            bail!("{name}: names may only have letters, digits, - and _");
         }
         let before = &tokens[..i];
         if before.iter().any(|(n, _)| n == name) {
@@ -244,6 +258,14 @@ mod tests {
             (A.into(), "entry 1 must be name:uuid"),
             (format!(":{A}"), "entry 1 has no name"),
             ("lorena:not-a-uuid".into(), "lorena's token is not a UUID"),
+            (
+                format!("../x:{A}"),
+                "../x: names may only have letters, digits, - and _",
+            ),
+            (
+                format!("lo rena:{A}"),
+                "lo rena: names may only have letters, digits, - and _",
+            ),
             (format!("lorena:{A},lorena:{B}"), "lorena appears twice"),
             (
                 format!("lorena:{A},luis:{A}"),
@@ -277,6 +299,13 @@ mod tests {
             access.links().next(),
             Some(("lorena", format!("https://bt.example.com/?token={A}")))
         );
+    }
+
+    #[test]
+    fn names_the_owner_of_a_token() {
+        let access = Access::new(tokens(), &public_url("http://localhost:3000").unwrap());
+        assert_eq!(access.name_of(Uuid::parse_str(B).unwrap()), Some("luis"));
+        assert_eq!(access.name_of(Uuid::nil()), None);
     }
 
     #[test]

@@ -15,6 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+use crate::history::{History, Reason, Track};
 use crate::radio::{Clock, Deck, Decoder};
 use crate::youtube;
 
@@ -170,6 +171,10 @@ pub struct Entry {
     pub album: Option<String>,
     /// How far it is from being playable.
     pub status: Status,
+    /// The name of the Listener who added it; `None` without Access links or for Entries saved
+    /// before it was recorded. Never sent to Listeners.
+    #[serde(skip)]
+    pub added_by: Option<String>,
     /// The audio to play, once ready; never sent to Listeners.
     #[serde(skip)]
     pub file: Option<PathBuf>,
@@ -192,8 +197,8 @@ pub enum Status {
 /// A Listener's change to the Radio.
 #[derive(Debug)]
 pub enum Command {
-    /// Append a Song; the ID is already validated.
-    Add(String),
+    /// Append a Song; the ID is already validated. Also the name of the Listener adding it.
+    Add(String, Option<String>),
     /// Play the ready Entry with this uid from its start.
     Jump(Uuid),
     /// Remove an Entry by its uid.
@@ -241,12 +246,13 @@ pub struct Config {
 /// Spawns the state actor and its yt-dlp worker.
 ///
 /// The actor starts from `state`, plays through `deck` and moves on when an Entry's uid arrives
-/// on `ended`. Returns its command inbox and the published [`State`].
+/// on `ended`. Plays are recorded in `history`. Returns its command inbox and the published [`State`].
 pub fn spawn(
     config: Config,
     state: State,
     deck: Arc<Mutex<Deck>>,
     clock: Clock,
+    history: History,
     mut ended: mpsc::UnboundedReceiver<Uuid>,
 ) -> (mpsc::Sender<Command>, watch::Receiver<State>) {
     let (cmd_tx, mut commands) = mpsc::channel(64);
@@ -259,6 +265,7 @@ pub fn spawn(
         ffmpeg: config.ffmpeg,
         deck,
         clock,
+        history,
     };
     actor.resume(&job_tx);
     actor.state.position_sec = actor.played().as_secs_f64();
@@ -269,14 +276,14 @@ pub fn spawn(
             let mut entry_finished = false;
             tokio::select! {
                 Some(cmd) = commands.recv() => match cmd {
-                    Command::Add(video_id) => {
-                        let uid = actor.add(video_id.clone());
+                    Command::Add(video_id, added_by) => {
+                        let uid = actor.add(video_id.clone(), added_by);
                         _ = job_tx.send((uid, video_id));
                     }
                     Command::Jump(uid) => actor.jump(uid),
                     Command::Remove(uid) => {
                         if actor.state.remove(uid) {
-                            actor.load(actor.state.current_index);
+                            actor.load(actor.state.current_index, Reason::EndPlay);
                             actor.state.jump_at = Some(actor.clock.now());
                         }
                     }
@@ -284,13 +291,13 @@ pub fn spawn(
                     Command::Pause => actor.set_playing(false),
                     Command::Next => {
                         let target = next(&ready(&actor.state.queue), actor.state.current_index);
-                        actor.load(target);
+                        actor.load(target, Reason::FwdBtn);
                         actor.state.jump_at = Some(actor.clock.now());
                     }
                     Command::Prev => {
                         let target =
                             prev(&ready(&actor.state.queue), actor.state.current_index, actor.played());
-                        actor.load(target);
+                        actor.load(target, Reason::BackBtn);
                         actor.state.jump_at = Some(actor.clock.now());
                     }
                     Command::Shuffle => actor.state.shuffle_upcoming(&mut rand::rng()),
@@ -352,6 +359,8 @@ struct Actor {
     deck: Arc<Mutex<Deck>>,
     /// Stream time, to record jumps.
     clock: Clock,
+    /// Where the Listeners' Plays are recorded.
+    history: History,
 }
 
 /// How commands, the worker and the mixer change the [`State`].
@@ -369,14 +378,14 @@ impl Actor {
         }
         let current = self.state.current_index;
         if current.is_some_and(|i| self.state.queue[i].file.is_some()) {
-            self.load(current);
+            self.load(current, Reason::EndPlay);
         }
     }
 
-    /// Appends a pending Entry for `video_id` to the Queue.
+    /// Appends a pending Entry for `video_id`, added by `added_by`, to the Queue.
     ///
     /// Returns its uid.
-    fn add(&mut self, video_id: String) -> Uuid {
+    fn add(&mut self, video_id: String, added_by: Option<String>) -> Uuid {
         let uid = Uuid::new_v4();
         self.state.queue.push(Entry {
             uid,
@@ -386,6 +395,7 @@ impl Actor {
             artists: Vec::new(),
             album: None,
             status: Status::Pending,
+            added_by,
             file: None,
         });
         uid
@@ -421,13 +431,16 @@ impl Actor {
                     .is_none_or(|current| current == index)
                 {
                     // Idle: this Entry becomes current. Paused, it waits for `play`.
-                    self.load(Some(index));
+                    self.load(Some(index), Reason::EndPlay);
                 }
             }
             Fetched::Done(_, Err(_)) => {
                 entry.status = Status::Error;
                 if self.state.current_index == Some(index) {
-                    self.load(after(&ready(&self.state.queue), index, false));
+                    self.load(
+                        after(&ready(&self.state.queue), index, false),
+                        Reason::EndPlay,
+                    );
                 }
             }
         }
@@ -439,6 +452,7 @@ impl Actor {
     fn set_playing(&mut self, playing: bool) {
         self.state.playing = playing;
         self.deck.lock().unwrap().playing = playing;
+        self.history.set_playing(playing);
     }
 
     /// Returns how much of the Current entry has been broadcast.
@@ -461,17 +475,28 @@ impl Actor {
             LoopMode::Song => Some(current),
             mode => after(&ready(&self.state.queue), current, mode == LoopMode::Queue),
         };
-        self.load(target);
+        self.load(target, Reason::TrackDone);
         true
     }
 
     /// Makes `index` the Current entry and loads it from the start.
     ///
-    /// Goes idle with `None`, or if the Entry has no audio or its decoder doesn't start.
-    fn load(&mut self, index: Option<usize>) {
+    /// Goes idle with `None`, or if the Entry has no audio or its decoder doesn't start. The
+    /// Listeners' Plays of the previous Entry end for `reason`.
+    fn load(&mut self, index: Option<usize>, reason: Reason) {
         let decoder = index.and_then(|i| self.open_decoder(i, Duration::ZERO));
         self.state.current_index = index.filter(|_| decoder.is_some());
         self.replace_decoder(decoder);
+        self.begin_plays(reason);
+    }
+
+    /// Ends the Plays of the previous Entry for `reason` and starts those of the Current entry.
+    fn begin_plays(&self, reason: Reason) {
+        let track = self
+            .state
+            .current_index
+            .map(|i| Track::from(&self.state.queue[i]));
+        self.history.begin(track, self.state.playing, reason);
     }
 
     /// Plays the requested ready Entry from its start, including when paused.
@@ -488,6 +513,7 @@ impl Actor {
             self.state.current_index = Some(index);
             self.state.playing = true;
             self.replace_decoder(Some(decoder));
+            self.begin_plays(Reason::EndPlay);
             self.state.jump_at = Some(self.clock.now());
         }
     }
@@ -649,6 +675,7 @@ mod tests {
                 artists: Vec::new(),
                 album: None,
                 status: Status::Pending,
+                added_by: None,
                 file: None,
             })
             .collect();

@@ -7,6 +7,7 @@ DEPLOY_HOST ?= bt
 DEPLOY_TARGET ?= aarch64-unknown-linux-musl
 RELEASE_BIN := target/$(DEPLOY_TARGET)/release/bt
 DOCKER_TARGET := $(subst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
+DATA_DIR ?= ./data
 
 # Files that need no SPDX header. The [-] in the check keeps the Makefile from matching itself.
 NO_HEADER := ':!*.md' ':!*.lock' ':!*.png' ':!LICENSE' ':!.gitignore'
@@ -42,5 +43,5 @@ logs:
 docker-run:
 	cargo build --release --target $(DOCKER_TARGET)
 	docker build --build-arg TARGET=$(DOCKER_TARGET) -t bt:dev .
-	mkdir -p data
-	docker run --rm -p 127.0.0.1:3000:3000 -v ./data:/data --user "$$(id -u):$$(id -g)" bt:dev
+	mkdir -p $(DATA_DIR)
+	docker run --rm -p 127.0.0.1:3000:3000 -e BT_CONFIG -v $(abspath $(DATA_DIR)):/data --user "$$(id -u):$$(id -g)" bt:dev

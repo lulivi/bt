@@ -54,6 +54,9 @@ struct SavedEntry {
     artists: Vec<String>,
     /// The Song's Album, if known.
     album: Option<String>,
+    /// Who added it; `None` for files from before it was recorded.
+    #[serde(default)]
+    added_by: Option<String>,
     /// The downloaded audio; `None` until ready.
     file: Option<PathBuf>,
 }
@@ -68,6 +71,7 @@ impl From<&State> for Saved {
             duration: e.duration,
             artists: e.artists.clone(),
             album: e.album.clone(),
+            added_by: e.added_by.clone(),
             file: e.file.clone(),
         });
         Saved {
@@ -94,6 +98,7 @@ impl Saved {
                 duration: e.duration,
                 artists: e.artists,
                 album: e.album,
+                added_by: e.added_by,
                 status: match file {
                     Some(_) => Status::Ready,
                     None => Status::Pending,
@@ -219,7 +224,7 @@ mod tests {
     const JSON: &str = r#"{
         "queue": [
             {"uid": "00000000-0000-0000-0000-000000000001", "videoId": "aaaaaaaaaaa",
-             "title": "A", "duration": 2.0, "file": "here.webm"},
+             "title": "A", "duration": 2.0, "addedBy": "luis", "file": "here.webm"},
             {"uid": "00000000-0000-0000-0000-000000000002", "videoId": "bbbbbbbbbbb",
              "title": "B", "duration": null, "file": "gone.webm"},
             {"uid": "00000000-0000-0000-0000-000000000003", "videoId": "ccccccccccc",
@@ -242,6 +247,8 @@ mod tests {
         assert_eq!(state.queue[0].file.as_deref(), Some(Path::new("here.webm")));
         assert!(state.queue[0].artists.is_empty());
         assert_eq!(state.queue[0].album, None);
+        assert_eq!(state.queue[0].added_by.as_deref(), Some("luis"));
+        assert_eq!(state.queue[1].added_by, None);
         assert_eq!(state.queue[1].file, None);
         assert_eq!(state.current_index, Some(1));
         assert!(!state.playing);

@@ -5,6 +5,7 @@
 
 mod auth;
 mod config;
+mod history;
 mod persist;
 mod radio;
 mod state;
@@ -41,10 +42,14 @@ struct App {
     mp3: broadcast::Sender<radio::Chunk>,
     /// The state actor's inbox.
     commands: mpsc::Sender<state::Command>,
+    /// The Listeners' listening history.
+    history: history::History,
     /// The published State.
     state: watch::Receiver<state::State>,
     /// Stream time, sent with every State.
     clock: radio::Clock,
+    /// The Access links, or `None` to let anyone in.
+    access: Option<Arc<auth::Access>>,
     /// Each Access link's recent adds, shared by all its connections.
     adds: Arc<Mutex<HashMap<uuid::Uuid, Arc<Mutex<AddLimit>>>>>,
 }
@@ -112,12 +117,29 @@ async fn main() -> anyhow::Result<()> {
 
     let (ended_tx, ended_rx) = mpsc::unbounded_channel();
     let (mp3, deck, clock) = radio::start(&config.ffmpeg, ended_tx)?;
-    let (commands, state) = state::spawn(config, restored, deck, clock.clone(), ended_rx);
+    let access = settings.access.map(Arc::new);
+    let history = if access.is_some() {
+        std::fs::create_dir_all(&settings.history_dir)
+            .with_context(|| format!("creating {}", settings.history_dir.display()))?;
+        history::History::new(settings.history_dir, clock.clone())
+    } else {
+        tracing::warn!("no Access links: listening history is off");
+        history::History::off()
+    };
+    let (commands, state) = state::spawn(
+        config,
+        restored,
+        deck,
+        clock.clone(),
+        history.clone(),
+        ended_rx,
+    );
     tokio::spawn(persist::save_changes(state_file, state.clone()));
 
     let mut app = Router::new()
         .route("/stream", get(stream_mp3))
         .route("/ws", get(ws))
+        .route("/api/history", get(api_history))
         .route(
             "/api/cmd",
             post(api_cmd).layer(DefaultBodyLimit::max(MAX_MESSAGE)),
@@ -125,20 +147,19 @@ async fn main() -> anyhow::Result<()> {
         .fallback(get(static_file))
         .with_state(App {
             mp3,
+            history: history.clone(),
             commands,
             state,
             clock,
+            access: access.clone(),
             adds: Arc::default(),
         });
-    match settings.access {
+    match access {
         Some(access) => {
             for (name, link) in access.links() {
                 tracing::info!("access link for {name}: {link}");
             }
-            app = app.layer(axum::middleware::from_fn_with_state(
-                Arc::new(access),
-                auth::check,
-            ));
+            app = app.layer(axum::middleware::from_fn_with_state(access, auth::check));
         }
         None => tracing::warn!("no Access links are configured: anyone can use bt"),
     }
@@ -154,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
         served = axum::serve(listener, app) => served?,
         signal = stop_signal() => tracing::info!("{}, stopping", signal?),
     }
+    history.close();
     Ok(())
 }
 
@@ -199,12 +221,17 @@ async fn security_headers(mut res: Response) -> Response {
 /// Serves the endless MP3 broadcast.
 ///
 /// `Range` is ignored on purpose: there is no length to satisfy.
-async fn stream_mp3(State(app): State<App>) -> Response {
+async fn stream_mp3(State(app): State<App>, token: Option<Extension<uuid::Uuid>>) -> Response {
+    // The connection is dropped with the body, which ends the Listener's Play.
+    let connection = app.history.connect(name_of(&app, token.as_ref()));
     // A listener that falls behind the broadcast (`Lagged`) is dropped; it reconnects on its own.
-    let chunks = stream::unfold(app.mp3.subscribe(), |mut rx| async move {
-        let chunk = rx.recv().await.ok()?;
-        Some((Ok::<_, std::convert::Infallible>(chunk), rx))
-    });
+    let chunks = stream::unfold(
+        (app.mp3.subscribe(), connection),
+        |(mut rx, c)| async move {
+            let chunk = rx.recv().await.ok()?;
+            Some((Ok::<_, std::convert::Infallible>(chunk), (rx, c)))
+        },
+    );
     (
         [
             (header::CONTENT_TYPE, "audio/mpeg"),
@@ -301,6 +328,42 @@ fn adds_of(app: &App, token: Option<Extension<uuid::Uuid>>) -> Arc<Mutex<AddLimi
     }
 }
 
+/// Returns the name of the Listener whose Access link `token` is, if there are Access links.
+fn name_of(app: &App, token: Option<&Extension<uuid::Uuid>>) -> Option<String> {
+    let name = app.access.as_ref()?.name_of(token?.0)?;
+    Some(name.to_owned())
+}
+
+/// Serves the caller's own listening history as a JSON file to download.
+///
+/// The caller is the owner of the cookie's Access link; there is no way to ask for another
+/// Listener's. Answers 404 when there are no Access links.
+async fn api_history(State(app): State<App>, token: Option<Extension<uuid::Uuid>>) -> Response {
+    let Some(name) = name_of(&app, token.as_ref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let history = app.history.clone();
+    let plays = {
+        let name = name.clone();
+        tokio::task::spawn_blocking(move || history.read(&name)).await
+    };
+    let Ok(Some(plays)) = plays else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"bt-history-{name}.json\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        serde_json::to_vec(&plays).expect("serializable"),
+    )
+        .into_response()
+}
+
 /// Upgrades a request to a Listener's WebSocket.
 ///
 /// Messages over [`MAX_MESSAGE`] bytes are refused. Adds count against the Access link's
@@ -311,9 +374,10 @@ async fn ws(
     token: Option<Extension<uuid::Uuid>>,
 ) -> Response {
     let adds = adds_of(&app, token);
+    let name = name_of(&app, token.as_ref());
     upgrade
         .max_message_size(MAX_MESSAGE)
-        .on_upgrade(|socket| listener(socket, app, adds))
+        .on_upgrade(|socket| listener(socket, app, adds, name))
 }
 
 /// Handles one Listener message sent as the body of `POST /api/cmd`, for when the WebSocket
@@ -327,7 +391,8 @@ async fn api_cmd(
     token: Option<Extension<uuid::Uuid>>,
     body: String,
 ) -> Response {
-    match handle(&app, &adds_of(&app, token), &body).await {
+    let name = name_of(&app, token.as_ref());
+    match handle(&app, &adds_of(&app, token), name, &body).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(SHUTTING_DOWN) => (StatusCode::SERVICE_UNAVAILABLE, SHUTTING_DOWN).into_response(),
         Err(message) => (StatusCode::BAD_REQUEST, message).into_response(),
@@ -337,8 +402,14 @@ async fn api_cmd(
 /// Serves one Listener's WebSocket until it closes.
 ///
 /// Sends the full State on connect and on every change, and handles the messages received, with
-/// `adds` limiting this Listener's adds. Errors go to this Listener only.
-async fn listener(mut socket: WebSocket, mut app: App, adds: Arc<Mutex<AddLimit>>) {
+/// `adds` limiting this Listener's adds. `name` is who the Songs they add are credited to. Errors
+/// go to this Listener only.
+async fn listener(
+    mut socket: WebSocket,
+    mut app: App,
+    adds: Arc<Mutex<AddLimit>>,
+    name: Option<String>,
+) {
     // `changed()` never fires for the value already there, so send it first.
     let mut out = state_msg(&mut app);
     loop {
@@ -356,7 +427,7 @@ async fn listener(mut socket: WebSocket, mut app: App, adds: Arc<Mutex<AddLimit>
                 msg = socket.recv() => {
                     let Some(Ok(msg)) = msg else { return };
                     let Message::Text(text) = msg else { continue };
-                    if let Err(message) = handle(&app, &adds, &text).await {
+                    if let Err(message) = handle(&app, &adds, name.clone(), &text).await {
                         break to_text(&ServerMsg::Error { message });
                     }
                 }
@@ -367,20 +438,25 @@ async fn listener(mut socket: WebSocket, mut app: App, adds: Arc<Mutex<AddLimit>
 
 /// Handles one message from a Listener, sending its command to the state actor.
 ///
-/// Valid adds count against the Listener's `adds`.
+/// Valid adds count against the Listener's `adds` and are credited to `name`.
 ///
 /// # Errors
 ///
 /// Returns the text to show the Listener if the message is unknown, the link isn't a YouTube
 /// video, the Listener is adding too fast or the server is shutting down.
-async fn handle(app: &App, adds: &Mutex<AddLimit>, text: &str) -> Result<(), &'static str> {
+async fn handle(
+    app: &App,
+    adds: &Mutex<AddLimit>,
+    name: Option<String>,
+    text: &str,
+) -> Result<(), &'static str> {
     let cmd = match serde_json::from_str(text).map_err(|_| "Unknown command")? {
         ClientMsg::Add { url } => {
             let id = youtube::video_id(&url).ok_or("That is not a YouTube video link")?;
             if !adds.lock().unwrap().allow(Instant::now()) {
                 return Err("Too many songs added; wait a minute");
             }
-            state::Command::Add(id)
+            state::Command::Add(id, name)
         }
         ClientMsg::Jump { uid } => state::Command::Jump(uid),
         ClientMsg::Remove { uid } => state::Command::Remove(uid),
