@@ -398,7 +398,7 @@ function render(state) {
       song.type = "button";
       song.className = "queue-song";
       song.dataset.uid = entry.uid;
-      song.disabled = entry.status !== "ready";
+      song.disabled = entry.status === "error";
       song.addEventListener("click", () => send({ type: "jump", uid: entry.uid }));
       song.append(title, credits, meta);
       const actions = document.createElement("span");

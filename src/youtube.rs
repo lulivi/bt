@@ -10,6 +10,8 @@ use serde::Deserialize;
 use tokio::process::Command;
 use url::Url;
 
+use crate::cache::DOWNLOAD_PREFIX;
+
 /// The hosts of YouTube video pages, besides `youtu.be`.
 const HOSTS: [&str; 4] = [
     "youtube.com",
@@ -112,18 +114,29 @@ fn parse_metadata(json: &[u8]) -> serde_json::Result<Metadata> {
 ///
 /// Fails if yt-dlp does, or it doesn't produce the file it reports.
 pub async fn download(ytdlp: &str, cache: &Path, id: &str) -> anyhow::Result<PathBuf> {
-    let template = cache.join(format!("{id}.%(ext)s"));
+    let staging = tempfile::Builder::new()
+        .prefix(DOWNLOAD_PREFIX)
+        .tempdir_in(cache)
+        .context("creating audio staging directory")?;
+    let template = staging.path().join(format!("{id}.%(ext)s"));
     let out = run(Command::new(ytdlp)
         .args(["-f", "bestaudio", "-o"])
         .arg(template)
         .args(["--print", "after_move:filepath", "--", id]))
     .await?;
     let out = String::from_utf8(out).context("yt-dlp printed a non-UTF-8 path")?;
-    let path = PathBuf::from(out.lines().last().unwrap_or_default().trim());
+    let reported = Path::new(out.lines().last().unwrap_or_default().trim());
+    let name = reported
+        .file_name()
+        .context("yt-dlp printed no audio file")?;
+    let path = staging.path().join(name);
     if !path.is_file() {
         bail!("yt-dlp did not produce {}", path.display());
     }
-    Ok(path)
+    let destination = cache.join(name);
+    std::fs::rename(&path, &destination)
+        .with_context(|| format!("moving audio into {}", destination.display()))?;
+    Ok(destination)
 }
 
 /// Runs `cmd` to its end, without input, and returns its standard output.

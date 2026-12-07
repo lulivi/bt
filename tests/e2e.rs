@@ -115,6 +115,126 @@ async fn jumping_to_an_unavailable_or_unknown_entry_leaves_playback_alone() {
 }
 
 #[tokio::test]
+async fn prefetch_follows_the_queue_and_evicted_entries_can_play_again() {
+    let mut bt = Bt::start_with(2, vec![("BT_CACHE_MAX_MB", "0".into())]);
+    let mut ws = bt.ws().await;
+    ws.send(json!({"type": "pause"})).await;
+    for letter in 'a'..='h' {
+        let id = letter.to_string().repeat(11);
+        ws.add(&format!("https://youtu.be/{id}")).await;
+    }
+    let initial = ws
+        .until("the long queue with the first three ready", |s| {
+            s["queue"].as_array().unwrap().len() == 8 && (0..3).all(|i| status(s, i) == "ready")
+        })
+        .await;
+    assert!(
+        (3..8).all(|i| status(&initial, i) == "pending"),
+        "{initial}"
+    );
+    let log = std::fs::read_to_string(bt.ytdlp_log()).unwrap();
+    assert_eq!(log.lines().count(), 6, "{log}");
+
+    let promoted = &initial["queue"][5]["uid"];
+    ws.send(json!({"type": "playNext", "uid": promoted})).await;
+    let reordered = ws
+        .until("the promoted entry prefetched", |s| {
+            s["queue"][1]["uid"] == *promoted && status(s, 1) == "ready"
+        })
+        .await;
+    assert_eq!(status(&reordered, 2), "ready");
+    assert_eq!(status(&reordered, 3), "pending");
+    assert!(!bt.dir().join("cache/ccccccccccc.wav").exists());
+    ws.send(json!({"type": "next"})).await;
+    let advanced = ws
+        .until("the first entry evicted after advancing", |s| {
+            s["currentIndex"] == 1 && status(s, 0) == "pending"
+        })
+        .await;
+    assert_eq!(advanced["queue"][0]["title"], "Song aaaaaaaaaaa");
+    ws.send(json!({"type": "prev"})).await;
+    ws.until("the evicted entry fetched again", |s| {
+        s["currentIndex"] == 0 && status(s, 0) == "ready"
+    })
+    .await;
+    assert!(bt.dir().join("cache/aaaaaaaaaaa.wav").is_file());
+
+    ws.send(json!({"type": "jump", "uid": initial["queue"][7]["uid"]}))
+        .await;
+    ws.until("the last entry playing", |s| {
+        s["currentIndex"] == 7 && s["playing"] == true && status(s, 7) == "ready"
+    })
+    .await;
+    ws.until("idle after the last entry", |s| s["currentIndex"].is_null())
+        .await;
+    bt.saved("the end of the queue saved as idle", |s| {
+        s["currentIndex"].is_null() && s["idleFrom"] == 8
+    })
+    .await;
+    bt.restart(|_| {});
+    let mut ws = bt.ws().await;
+    assert!(ws.recv().await["currentIndex"].is_null());
+    ws.add("https://youtu.be/iiiiiiiiiii").await;
+    ws.until("only the new entry becomes current", |s| {
+        s["currentIndex"] == 8 && status(s, 8) == "ready"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_prefetch_waits_for_the_first_entry_and_cancels_obsolete_downloads() {
+    let release = tempfile::tempdir().unwrap();
+    let bt = Bt::start_with(
+        60,
+        vec![
+            ("BT_DOWNLOAD_CONCURRENCY", "2".into()),
+            (
+                "FAKE_YTDLP_RELEASE",
+                release.path().to_str().unwrap().into(),
+            ),
+        ],
+    );
+    let mut ws = bt.ws().await;
+    for letter in 'a'..='e' {
+        let id = letter.to_string().repeat(11);
+        ws.add(&format!("https://youtu.be/{id}")).await;
+    }
+    let blocked = ws
+        .until("two downloads in progress", |s| {
+            s["queue"].as_array().unwrap().len() == 5
+                && status(s, 0) == "downloading"
+                && status(s, 1) == "downloading"
+                && s["queue"][0]["title"] == "Song aaaaaaaaaaa"
+                && s["queue"][1]["title"] == "Song bbbbbbbbbbb"
+        })
+        .await;
+    assert_eq!(status(&blocked, 2), "pending");
+    std::fs::write(release.path().join("bbbbbbbbbbb"), []).unwrap();
+    let out_of_order = ws
+        .until("the second download done and the third started", |s| {
+            status(s, 1) == "ready" && status(s, 2) == "downloading"
+        })
+        .await;
+    assert!(out_of_order["currentIndex"].is_null(), "{out_of_order}");
+
+    std::fs::write(release.path().join("eeeeeeeeeee"), []).unwrap();
+    ws.send(json!({"type": "jump", "uid": blocked["queue"][4]["uid"]}))
+        .await;
+    ws.until("the jump preempts both blocked downloads", |s| {
+        s["currentIndex"] == 4
+            && status(s, 4) == "ready"
+            && status(s, 0) == "pending"
+            && status(s, 2) == "pending"
+    })
+    .await;
+    let names: Vec<_> = std::fs::read_dir(bt.dir().join("cache"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+#[tokio::test]
 async fn play_next_reorders_the_shared_queue_and_plays_after_the_current_entry() {
     let bt = Bt::start(2);
     let mut ws = bt.ws().await;
@@ -432,8 +552,7 @@ async fn the_queue_survives_restarts() {
     ws.send(json!({"type": "play"})).await;
     ws.until("playing", |s| s["playing"] == true).await;
 
-    // Without the first and the current one's audio: both are fetched again, and the first,
-    // ready sooner, doesn't take over.
+    // With audio missing before and at the Current entry, only the Current entry is fetched.
     bt.restart(|dir| {
         std::fs::remove_file(dir.join("cache/aaaaaaaaaaa.wav")).unwrap();
         std::fs::remove_file(dir.join("cache/bbbbbbbbbbb.wav")).unwrap();
@@ -446,7 +565,7 @@ async fn the_queue_survives_restarts() {
             status(s, 1) == "ready"
         })
         .await;
-    assert_eq!(status(&state, 0), "ready");
+    assert_eq!(status(&state, 0), "pending");
     assert_eq!(state["queue"][1]["uid"], before["queue"][1]["uid"]);
 }
 
