@@ -21,7 +21,7 @@ Audio is cached in `~/.local/share/bt/cache`, and the queue is saved in `~/.loca
 The optional `bt-bot` service (`deploy/bt-bot.sh`) lets you turn bt on and off from Telegram. Send `/bt` in the configured chat and it replies with one message that shows whether bt is on and has **On**, **Off** and **Logs** buttons. Each press edits that message; **Logs** also sends bt's last 100 log lines as a file.
 
 Set it up once:
-1. Create the bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token. For a group, also disable group privacy in `/mybots` → Bot Settings.
+1. Create the bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token.
 2. Find the chat ID: add the bot to a private group with whoever should use it, send `/bt`, then open `https://api.telegram.org/bot<token>/getUpdates` and read `message.chat.id` (negative for groups).
 3. On the host, install `jq` and `curl`, and write `~/.config/bt/telegram.env`:
    ```sh
