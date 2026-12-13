@@ -33,9 +33,10 @@ build-release:
 deploy: build-release
 	ssh $(DEPLOY_HOST) 'mkdir -p ~/.local/bin ~/.local/share/bt ~/.config/systemd/user'
 	scp $(RELEASE_BIN) $(DEPLOY_HOST):.local/bin/bt.new
-	scp deploy/bt.service $(DEPLOY_HOST):.config/systemd/user/bt.service
-	ssh $(DEPLOY_HOST) 'mv ~/.local/bin/bt.new ~/.local/bin/bt'
-	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt && systemctl --user restart bt'
+	scp deploy/bt.service deploy/bt-bot.service $(DEPLOY_HOST):.config/systemd/user/
+	scp deploy/bt-bot.sh $(DEPLOY_HOST):.local/bin/bt-bot.new
+	ssh $(DEPLOY_HOST) 'mv ~/.local/bin/bt.new ~/.local/bin/bt && chmod +x ~/.local/bin/bt-bot.new && mv ~/.local/bin/bt-bot.new ~/.local/bin/bt-bot'
+	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt bt-bot && systemctl --user restart bt bt-bot'
 
 logs:
 	ssh $(DEPLOY_HOST) 'journalctl --user-unit bt -f'
