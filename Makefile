@@ -19,7 +19,7 @@ check:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 	cargo test
-	shellcheck tests/*.sh
+	shellcheck tests/*.sh deploy/*.sh
 	actionlint
 	@echo "Checking SPDX headers"
 	@git rev-parse --is-inside-work-tree >/dev/null
