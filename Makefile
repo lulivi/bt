@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Lorena Jiménez, Luis Liñán
 # SPDX-License-Identifier: MIT
 
-.PHONY: run check build-release deploy logs docker-run
+.PHONY: run check build-release deploy deploy-app deploy-bot logs docker-run
 
 DEPLOY_HOST ?= bt
 DEPLOY_TARGET ?= aarch64-unknown-linux-musl
@@ -30,13 +30,21 @@ check:
 build-release:
 	cargo build --release --target $(DEPLOY_TARGET)
 
-deploy: build-release
+deploy: deploy-app deploy-bot
+
+deploy-app: build-release
 	ssh $(DEPLOY_HOST) 'mkdir -p ~/.local/bin ~/.local/share/bt ~/.config/systemd/user'
 	scp $(RELEASE_BIN) $(DEPLOY_HOST):.local/bin/bt.new
-	scp deploy/bt.service deploy/bt-bot.service $(DEPLOY_HOST):.config/systemd/user/
+	scp deploy/bt.service $(DEPLOY_HOST):.config/systemd/user/bt.service
+	ssh $(DEPLOY_HOST) 'mv ~/.local/bin/bt.new ~/.local/bin/bt'
+	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt && systemctl --user restart bt'
+
+deploy-bot:
+	ssh $(DEPLOY_HOST) 'mkdir -p ~/.local/bin ~/.config/systemd/user'
 	scp deploy/bt-bot.sh $(DEPLOY_HOST):.local/bin/bt-bot.new
-	ssh $(DEPLOY_HOST) 'mv ~/.local/bin/bt.new ~/.local/bin/bt && chmod +x ~/.local/bin/bt-bot.new && mv ~/.local/bin/bt-bot.new ~/.local/bin/bt-bot'
-	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt bt-bot && systemctl --user restart bt bt-bot'
+	scp deploy/bt-bot.service $(DEPLOY_HOST):.config/systemd/user/bt-bot.service
+	ssh $(DEPLOY_HOST) 'chmod +x ~/.local/bin/bt-bot.new && mv ~/.local/bin/bt-bot.new ~/.local/bin/bt-bot'
+	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt-bot && systemctl --user restart bt-bot'
 
 logs:
 	ssh $(DEPLOY_HOST) 'journalctl --user-unit bt -f'

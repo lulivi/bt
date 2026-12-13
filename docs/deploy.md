@@ -10,6 +10,7 @@ Then, from your machine:
 
 ```sh
 make deploy DEPLOY_HOST=<ssh host>   # DEPLOY_TARGET=x86_64-unknown-linux-musl for x86_64 hosts
+# or just one: make deploy-app / make deploy-bot
 make logs DEPLOY_HOST=<ssh host>
 ```
 
@@ -28,6 +29,6 @@ Set it up once:
    CHAT_ID=-1001234567890
    ```
    then `chmod 600 ~/.config/bt/telegram.env`.
-4. `make deploy` installs and restarts `bt-bot`; `make deploy` never touches `telegram.env`. Without that file the bot simply doesn't run.
+4. `make deploy-bot` installs and restarts `bt-bot` (`make deploy` runs it after `make deploy-app`); neither touches `telegram.env`. Without that file the bot simply doesn't run.
 
-Only messages and buttons from `CHAT_ID` are acted on, so anyone in that chat can switch bt off. Commands sent while the bot is down are dropped when it starts. `make deploy` restarts bt and a host reboot starts it, even after Off.
+Only messages and buttons from `CHAT_ID` are acted on, so anyone in that chat can switch bt off. Commands sent while the bot is down are dropped when it starts. `make deploy` and `make deploy-app` restart bt, and a host reboot starts it, even after Off.
