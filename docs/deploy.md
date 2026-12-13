@@ -14,3 +14,20 @@ make logs DEPLOY_HOST=<ssh host>
 ```
 
 Audio is cached in `~/.local/share/bt/cache`, and the queue is saved in `~/.local/share/bt/state.json`. To configure bt, copy [`deploy/config.example.toml`](../deploy/config.example.toml) to `~/.config/bt/config.toml` on the host, edit it (see [Configuration](configuration.md)) and run `systemctl --user restart bt`; `make deploy` never touches that file. If listeners connect from outside your network, put a reverse proxy with HTTPS in front of `addr`.
+
+## Telegram panel
+
+The optional `bt-bot` service (`deploy/bt-bot.sh`) lets you turn bt on and off from Telegram. Send `/bt` in the configured chat and it replies with one message that shows whether bt is on and has **On**, **Off** and **Logs** buttons. Each press edits that message; **Logs** also sends bt's last 100 log lines as a file.
+
+Set it up once:
+1. Create the bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token. For a group, also disable group privacy in `/mybots` → Bot Settings.
+2. Find the chat ID: add the bot to a private group with whoever should use it, send `/bt`, then open `https://api.telegram.org/bot<token>/getUpdates` and read `message.chat.id` (negative for groups).
+3. On the host, install `jq` and `curl`, and write `~/.config/bt/telegram.env`:
+   ```sh
+   BOT_TOKEN=123456:ABC...
+   CHAT_ID=-1001234567890
+   ```
+   then `chmod 600 ~/.config/bt/telegram.env`.
+4. `make deploy` installs and restarts `bt-bot`; `make deploy` never touches `telegram.env`. Without that file the bot simply doesn't run.
+
+Only messages and buttons from `CHAT_ID` are acted on, so anyone in that chat can switch bt off. Commands sent while the bot is down are dropped when it starts. `make deploy` restarts bt and a host reboot starts it, even after Off.
