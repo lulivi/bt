@@ -829,7 +829,8 @@ async fn stopping_bt_saves_the_plays_in_progress() {
     .unwrap();
     let mut heard = vec![0u8; 32_000];
     std::io::Read::read_exact(&mut tcp, &mut heard).unwrap();
-    assert!(bt.stop("TERM").success());
+    let status = bt.stop("TERM");
+    assert!(status.success(), "SIGTERM: {status}");
     let file = std::fs::read_to_string(bt.dir().join("data/history/lorena.jsonl")).unwrap();
     let play: Value = serde_json::from_str(file.trim()).unwrap();
     assert_eq!(play["reason_end"], "logout");
@@ -854,6 +855,7 @@ fn runs_from_a_config_file_alone() {
 fn exits_on_ctrl_c_and_sigterm() {
     for sig in ["INT", "TERM"] {
         let mut bt = Bt::start(2);
-        assert!(bt.stop(sig).success(), "SIG{sig}");
+        let status = bt.stop(sig);
+        assert!(status.success(), "SIG{sig}: {status}");
     }
 }
