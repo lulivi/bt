@@ -77,15 +77,22 @@ send_logs() {
   api sendDocument -F "chat_id=$CHAT_ID" -F "document=@-;filename=bt-logs.txt" <<<"$logs" >/dev/null
 }
 
-# press QUERY_ID MESSAGE_ID DATA: run a button's action and redraw the panel.
+# press QUERY_ID MESSAGE_ID DATA: run a button's action and redraw the panel. While it runs,
+# the panel says so and has no buttons, so nobody presses twice.
 press() {
-  local note=""
+  local note="" busy
   json answerCallbackQuery callback_query_id="$1" >/dev/null
+  case $3 in
+    on) busy="Starting bt" ;;
+    off) busy="Stopping bt" ;;
+    logs) busy="Getting the logs" ;;
+    *) return ;;
+  esac
+  json editMessageText chat_id="$CHAT_ID" message_id="$2" text="⏳ $busy…" >/dev/null # no reply_markup: no buttons
   case $3 in
     on) systemctl --user start bt || note="⚠️ start failed" ;;
     off) systemctl --user stop bt || note="⚠️ stop failed" ;;
     logs) send_logs || note="⚠️ logs failed" ;;
-    *) return ;;
   esac
   redraw "$2" "$note"
 }

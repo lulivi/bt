@@ -18,7 +18,7 @@ Audio is cached in `~/.local/share/bt/cache`, and the queue is saved in `~/.loca
 
 ## Telegram panel
 
-The optional `bt-bot` service (`deploy/bt-bot.sh`) lets you turn bt on and off from Telegram. Send `/bt` in the configured chat and it replies with one message that shows whether bt is on, since when, and when the message was last updated, with **On**, **Off** and **Logs** buttons. Each press edits that message; **Logs** also sends bt's last 100 log lines as a file, with Access link tokens replaced by `REDACTED`.
+The optional `bt-bot` service (`deploy/bt-bot.sh`) lets you turn bt on and off from Telegram. Send `/bt` in the configured chat and it replies with one message that shows whether bt is on, since when, and when the message was last updated, with **On**, **Off** and **Logs** buttons. Each press edits that message, hiding the buttons until it is done; **Logs** also sends bt's last 100 log lines as a file, with Access link tokens replaced by `REDACTED`.
 
 Set it up once:
 1. Create the bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token.
@@ -32,4 +32,4 @@ Set it up once:
    then `chmod 600 ~/.config/bt/telegram.env`. Everyone in the chat sees `BT_URL`, so never put an Access link there.
 4. `make deploy-bot` installs and restarts `bt-bot` (`make deploy` runs it after `make deploy-app`); neither touches `telegram.env`. Without that file the bot simply doesn't run.
 
-Only messages and buttons from `CHAT_ID` are acted on, so anyone in that chat can switch bt off. Commands sent while the bot is down are dropped when it starts. `make deploy` and `make deploy-app` restart bt, and a host reboot starts it, even after Off.
+Only messages and buttons from `CHAT_ID` are acted on, so anyone in that chat can switch bt off. Commands sent while the bot is down are dropped when it starts. If a panel is left without buttons (say the network failed mid-press), send `/bt` for a new one. `make deploy` and `make deploy-app` restart bt, and a host reboot starts it, even after Off.
