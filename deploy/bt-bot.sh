@@ -57,12 +57,13 @@ redraw() {
 }
 
 # send_logs: send bt's last 100 log lines as a file.
+# Access link tokens are redacted: the chat must not get a way to sign in as another Listener.
+# Nothing is sent if the journal can't be read.
 send_logs() {
-  local file
-  file=$(mktemp) || return
-  journalctl --user-unit bt -n 100 --no-pager >"$file"
-  api sendDocument -F "chat_id=$CHAT_ID" -F "document=@$file;filename=bt-logs.txt" >/dev/null
-  rm -f "$file"
+  local logs
+  logs=$(journalctl --user-unit bt -n 100 --no-pager |
+    sed -E 's/token=[^[:space:]&]+/token=REDACTED/g') || return
+  api sendDocument -F "chat_id=$CHAT_ID" -F "document=@-;filename=bt-logs.txt" <<<"$logs" >/dev/null
 }
 
 # press QUERY_ID MESSAGE_ID DATA: run a button's action and redraw the panel.
