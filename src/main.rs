@@ -164,6 +164,8 @@ async fn main() -> anyhow::Result<()> {
         None => tracing::warn!("no Access links are configured: anyone can use bt"),
     }
     let app = app.layer(axum::middleware::map_response(security_headers));
+    // Before bt announces it is ready: until then, a signal kills it without running the shutdown.
+    let stop = stop_signal()?;
     let addr = settings.addr;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -173,24 +175,29 @@ async fn main() -> anyhow::Result<()> {
     // Queue is already saved after every change.
     tokio::select! {
         served = axum::serve(listener, app) => served?,
-        signal = stop_signal() => tracing::info!("{}, stopping", signal?),
+        signal = stop => tracing::info!("{signal}, stopping"),
     }
     history.close();
     Ok(())
 }
 
-/// Waits for SIGINT (Ctrl-C) or SIGTERM (`docker stop`, `systemctl stop`) and returns its name.
+/// Starts catching SIGINT (Ctrl-C) and SIGTERM (`docker stop`, `systemctl stop`).
+///
+/// The returned future waits for either signal and returns its name; one that arrives before the
+/// future is polled is not lost.
 ///
 /// # Errors
 ///
 /// Fails if the signal handlers can't be installed.
-async fn stop_signal() -> anyhow::Result<&'static str> {
+fn stop_signal() -> anyhow::Result<impl Future<Output = &'static str>> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut int = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
-    Ok(tokio::select! {
-        _ = int.recv() => "SIGINT",
-        _ = term.recv() => "SIGTERM",
+    Ok(async move {
+        tokio::select! {
+            _ = int.recv() => "SIGINT",
+            _ = term.recv() => "SIGTERM",
+        }
     })
 }
 
