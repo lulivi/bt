@@ -7,6 +7,7 @@
 #   yt-dlp -f bestaudio -o <tmpl> --print … -- <id> → writes a sine wave, prints its path
 # The ID "unavailable" fails like a removed video.
 # FAKE_YTDLP_LOG: every call is appended here. FAKE_YTDLP_SECONDS: audio length (default 2).
+# FAKE_YTDLP_RELEASE: when set, an audio download waits for a file named after its ID here.
 set -eu
 prev_arg=
 
@@ -37,6 +38,12 @@ if [ "$mode" = metadata ]; then
   esac
   printf '{"id": "%s", "title": "Song %s", "duration": %s%s}\n' "$id" "$id" "$seconds" "$credits"
   exit 0
+fi
+
+if [ -n "${FAKE_YTDLP_RELEASE:-}" ]; then
+  while [ ! -f "$FAKE_YTDLP_RELEASE/$id" ]; do
+    sleep 0.05
+  done
 fi
 
 path=$(printf '%s' "$out" | sed 's/%(ext)s/wav/')

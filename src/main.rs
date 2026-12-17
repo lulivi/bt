@@ -4,6 +4,7 @@
 //! bt, a shared radio: the web server, its configuration and the Listeners' connections.
 
 mod auth;
+mod cache;
 mod config;
 mod history;
 mod persist;
@@ -106,6 +107,8 @@ async fn main() -> anyhow::Result<()> {
         ffmpeg: settings.ffmpeg,
         ytdlp: settings.ytdlp,
         cache_dir: settings.cache_dir,
+        cache_max_bytes: settings.cache_max_bytes,
+        download_concurrency: settings.download_concurrency,
     };
     std::fs::create_dir_all(&config.cache_dir)
         .with_context(|| format!("creating {}", config.cache_dir.display()))?;

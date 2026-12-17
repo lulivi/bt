@@ -29,6 +29,9 @@ pub struct Saved {
     queue: Vec<SavedEntry>,
     /// Position of the Current entry in `queue`; `None` when idle.
     current_index: Option<usize>,
+    /// Where new playback starts when idle, if recorded by this version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_from: Option<usize>,
     /// What repeats when the Current entry finishes.
     #[serde(default, deserialize_with = "LoopMode::read")]
     r#loop: LoopMode,
@@ -54,6 +57,9 @@ struct SavedEntry {
     artists: Vec<String>,
     /// The Song's Album, if known.
     album: Option<String>,
+    /// Whether metadata was fetched, including Songs with no duration or credits.
+    #[serde(default)]
+    described: bool,
     /// Who added it; `None` for files from before it was recorded.
     #[serde(default)]
     added_by: Option<String>,
@@ -71,12 +77,14 @@ impl From<&State> for Saved {
             duration: e.duration,
             artists: e.artists.clone(),
             album: e.album.clone(),
+            described: e.described,
             added_by: e.added_by.clone(),
             file: e.file.clone(),
         });
         Saved {
             queue: queue.collect(),
             current_index: state.current_index,
+            idle_from: state.current_index.is_none().then_some(state.idle_from),
             r#loop: state.r#loop,
         }
     }
@@ -90,6 +98,13 @@ impl Saved {
     /// Entries starts paused, so nothing plays until a Listener asks for it.
     fn restore(self, exists: impl Fn(&Path) -> bool) -> State {
         let restored = |e: SavedEntry| {
+            // Older state files only tracked the visible fields and audio path.
+            let described = e.described
+                || e.file.is_some()
+                || e.title != e.video_id
+                || e.duration.is_some()
+                || !e.artists.is_empty()
+                || e.album.is_some();
             let file = e.file.filter(|f| exists(f));
             Entry {
                 uid: e.uid,
@@ -98,6 +113,7 @@ impl Saved {
                 duration: e.duration,
                 artists: e.artists,
                 album: e.album,
+                described,
                 added_by: e.added_by,
                 status: match file {
                     Some(_) => Status::Ready,
@@ -106,10 +122,26 @@ impl Saved {
                 file,
             }
         };
+        let queue: Vec<_> = self.queue.into_iter().map(restored).collect();
+        let idle_from = self
+            .idle_from
+            .unwrap_or_else(|| {
+                self.current_index.map_or_else(
+                    || {
+                        queue
+                            .iter()
+                            .position(|entry| entry.status == Status::Pending)
+                            .unwrap_or(queue.len())
+                    },
+                    |i| i + 1,
+                )
+            })
+            .min(queue.len());
         State {
-            playing: self.queue.is_empty(),
-            queue: self.queue.into_iter().map(restored).collect(),
+            playing: queue.is_empty(),
+            queue,
             current_index: self.current_index,
+            idle_from,
             r#loop: self.r#loop,
             jump_at: None, // stream time starts over
             ..State::default()
@@ -314,10 +346,12 @@ mod tests {
         let (states, published) = watch::channel(State::default());
         let saving = save_changes(path.clone(), published); // runs once awaited
         let saved = parse(JSON.as_bytes()).unwrap();
-        states.send_replace(saved.clone().restore(|_| true));
+        let state = saved.restore(|_| true);
+        let expected = Saved::from(&state);
+        states.send_replace(state);
         drop(states); // the actor stops, so saving ends
         saving.await;
         let json = fs::read(&path).expect("the change is saved");
-        assert_eq!(parse(&json).unwrap(), saved);
+        assert_eq!(parse(&json).unwrap(), expected);
     }
 }
