@@ -4,15 +4,16 @@
 #
 # Telegram control panel for the bt user service. `/bt` in CHAT_ID sends one message with
 # On, Off and Logs buttons; pressing one edits that message to show bt's state.
-# Needs BOT_TOKEN and CHAT_ID in the environment, plus curl and jq.
+# Needs BOT_TOKEN and CHAT_ID in the environment, plus curl and jq. BT_URL, if set, is shown
+# in the panel.
 
 set -uo pipefail
 
 SEP=$'\x1f'
 KEYBOARD='{"inline_keyboard":[[
   {"text":"🟢 On","callback_data":"on"},
-  {"text":"🔴 Off","callback_data":"off"},
-  {"text":"📃 Logs","callback_data":"logs"}]]}'
+  {"text":"🔴 Off","callback_data":"off"}],
+  [{"text":"📃 Logs","callback_data":"logs"}]]}'
 
 # api METHOD [curl args]: call a Bot API method. The token goes in a curl config read from a
 # pipe, so it never shows in `ps`.
@@ -38,14 +39,24 @@ json() {
     -d "$(jq -nc '$ARGS.named | if .reply_markup then .reply_markup |= fromjson else . end' "${args[@]}")"
 }
 
-# panel: the panel text.
+# panel: the panel text. "Updated" also keeps a redraw from repeating the text, which
+# Telegram rejects ("message is not modified").
 panel() {
-  local state
+  local state since
   state=$(systemctl --user is-active bt)
   case $state in
-    active) echo "🎛 bt: 🟢 on" ;;
-    *) echo "🎛 bt: 🔴 off ($state)" ;;
+    active)
+      echo "🎛 bt: 🟢 on"
+      since=$(systemctl --user show bt -p ActiveEnterTimestamp --value)
+      ;;
+    *)
+      echo "🎛 bt: 🔴 off ($state)"
+      since=$(systemctl --user show bt -p InactiveEnterTimestamp --value) # empty if never run
+      ;;
   esac
+  [[ -z $since ]] || echo "Since: $since"
+  [[ -z ${BT_URL:-} ]] || echo "URL: $BT_URL"
+  echo "Updated: $(date +%T)"
 }
 
 # redraw MESSAGE_ID [NOTE]: show the current state in the panel, led by NOTE if any.
