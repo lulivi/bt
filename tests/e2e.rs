@@ -124,8 +124,14 @@ async fn prefetch_follows_the_queue_and_evicted_entries_can_play_again() {
         ws.add(&format!("https://youtu.be/{id}")).await;
     }
     let initial = ws
-        .until("the long queue with the first three ready", |s| {
-            s["queue"].as_array().unwrap().len() == 8 && (0..3).all(|i| status(s, i) == "ready")
+        .until("the whole queue described and the first three ready", |s| {
+            s["queue"].as_array().unwrap().len() == 8
+                && (0..3).all(|i| status(s, i) == "ready")
+                && ('a'..='h').enumerate().all(|(i, letter)| {
+                    let id = letter.to_string().repeat(11);
+                    s["queue"][i]["title"] == format!("Song {id}")
+                        && s["queue"][i]["duration"] == 2.0
+                })
         })
         .await;
     assert!(
@@ -133,7 +139,16 @@ async fn prefetch_follows_the_queue_and_evicted_entries_can_play_again() {
         "{initial}"
     );
     let log = std::fs::read_to_string(bt.ytdlp_log()).unwrap();
-    assert_eq!(log.lines().count(), 6, "{log}");
+    assert_eq!(
+        log.lines().filter(|line| line.starts_with("-J ")).count(),
+        8,
+        "{log}"
+    );
+    assert_eq!(
+        log.lines().filter(|line| line.starts_with("-f ")).count(),
+        3,
+        "{log}"
+    );
 
     let promoted = &initial["queue"][5]["uid"];
     ws.send(json!({"type": "playNext", "uid": promoted})).await;
@@ -200,15 +215,30 @@ async fn concurrent_prefetch_waits_for_the_first_entry_and_cancels_obsolete_down
         ws.add(&format!("https://youtu.be/{id}")).await;
     }
     let blocked = ws
-        .until("two downloads in progress", |s| {
-            s["queue"].as_array().unwrap().len() == 5
-                && status(s, 0) == "downloading"
-                && status(s, 1) == "downloading"
-                && s["queue"][0]["title"] == "Song aaaaaaaaaaa"
-                && s["queue"][1]["title"] == "Song bbbbbbbbbbb"
-        })
+        .until(
+            "two downloads in progress and the last entry described",
+            |s| {
+                s["queue"].as_array().unwrap().len() == 5
+                    && status(s, 0) == "downloading"
+                    && status(s, 1) == "downloading"
+                    && s["queue"][0]["title"] == "Song aaaaaaaaaaa"
+                    && s["queue"][1]["title"] == "Song bbbbbbbbbbb"
+                    && s["queue"][4]["title"] == "Song eeeeeeeeeee"
+                    && s["queue"][4]["duration"] == 60.0
+            },
+        )
         .await;
     assert_eq!(status(&blocked, 2), "pending");
+    assert_eq!(status(&blocked, 4), "pending");
+    ws.add("https://youtu.be/eeeeeeeeeee").await;
+    ws.until("the repeated entry reuses the Song's metadata", |s| {
+        s["queue"][5]["title"] == "Song eeeeeeeeeee"
+            && s["queue"][5]["duration"] == 60.0
+            && status(s, 5) == "pending"
+    })
+    .await;
+    let log = std::fs::read_to_string(bt.ytdlp_log()).unwrap();
+    assert_eq!(log.matches("-J --no-playlist -- eeeeeeeeeee").count(), 1);
     std::fs::write(release.path().join("bbbbbbbbbbb"), []).unwrap();
     let out_of_order = ws
         .until("the second download done and the third started", |s| {

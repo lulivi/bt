@@ -19,7 +19,7 @@ Each setting also has a `BT_*` environment variable, which overrides it.
 
 `~/.local/share` is `$XDG_DATA_HOME` if that's set. Relative paths are relative to the directory bt runs in; `~` is not expanded, so write absolute paths.
 
-Use a dedicated cache directory for each bt instance. bt downloads audio for the current song and the next two available entries. When the cache exceeds its budget, bt evicts the least recently played audio outside those entries first. The protected audio can exceed the budget on its own. Set `cache_max_mb = 0` to keep only protected audio. An evicted entry stays in the queue and downloads again when selected.
+Use a dedicated cache directory for each bt instance. bt fetches metadata when an entry is added and downloads audio for the current song and the next two available entries. When the cache exceeds its budget, bt evicts the least recently played audio outside those entries first. The protected audio can exceed the budget on its own. Set `cache_max_mb = 0` to keep only protected audio. An evicted entry stays in the queue and downloads again when selected.
 
 [`deploy/config.example.toml`](../deploy/config.example.toml) is a template with every key. A private bt behind a reverse proxy needs just:
 

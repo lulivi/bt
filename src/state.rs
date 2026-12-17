@@ -183,6 +183,9 @@ pub struct Entry {
     pub artists: Vec<String>,
     /// The Song's Album, if known.
     pub album: Option<String>,
+    /// Whether the Song's metadata has been fetched, even if some fields were absent.
+    #[serde(skip)]
+    pub described: bool,
     /// How far it is from being playable.
     pub status: Status,
     /// The name of the Listener who added it; `None` without Access links or for Entries saved
@@ -201,6 +204,7 @@ impl Entry {
         self.duration = metadata.duration;
         self.artists.clone_from(&metadata.artists);
         self.album.clone_from(&metadata.album);
+        self.described = true;
     }
 }
 
@@ -274,7 +278,7 @@ pub fn spawn(
     mut ended: mpsc::UnboundedReceiver<Uuid>,
 ) -> (mpsc::Sender<Command>, watch::Receiver<State>) {
     let (cmd_tx, mut commands) = mpsc::channel(64);
-    let (metadata_tx, mut metadata) = mpsc::unbounded_channel::<(String, Arc<youtube::Metadata>)>();
+    let mut metadata = FuturesUnordered::new();
     let mut downloads = FuturesUnordered::new();
     let mut actor = Actor {
         state,
@@ -283,6 +287,7 @@ pub fn spawn(
         clock,
         history,
         cache: Cache::open(&config.cache_dir, config.cache_max_bytes),
+        describing: HashSet::new(),
         fetching: HashMap::new(),
     };
     if actor.state.current_index.is_some() {
@@ -296,18 +301,29 @@ pub fn spawn(
         loop {
             actor.activate_idle();
             actor.trim_cache();
+            for id in actor.metadata_jobs() {
+                actor.describing.insert(id.clone());
+                let ytdlp = config.ytdlp.clone();
+                metadata.push(async move {
+                    let result = youtube::metadata(&ytdlp, &id).await;
+                    (id, result)
+                });
+            }
             for (id, cached) in actor.prefetch(config.download_concurrency.get()) {
                 let (handle, registration) = AbortHandle::new_pair();
                 actor.fetching.insert(id.clone(), handle);
-                let download = fetch(
-                    config.ytdlp.clone(),
-                    config.cache_dir.clone(),
-                    id.clone(),
-                    cached,
-                    metadata_tx.clone(),
-                );
-                downloads
-                    .push(async move { (id, Abortable::new(download, registration).await.ok()) });
+                let ytdlp = config.ytdlp.clone();
+                let cache = config.cache_dir.clone();
+                downloads.push(async move {
+                    let download = async {
+                        match cached {
+                            Some(file) if file.is_file() => Ok(file),
+                            _ => youtube::download(&ytdlp, &cache, &id).await,
+                        }
+                    };
+                    let result = Abortable::new(download, registration).await.ok();
+                    (id, result)
+                });
             }
             state_tx.send_if_modified(|published| {
                 // Replaying the same Entry needs a fresh position sample.
@@ -349,7 +365,7 @@ pub fn spawn(
                     Command::CycleLoop => actor.state.r#loop = actor.state.r#loop.cycle(),
                     Command::Seek(position_sec) => actor.seek(position_sec),
                 },
-                Some((id, metadata)) = metadata.recv() => actor.describe(&id, &metadata),
+                Some((id, result)) = metadata.next(), if !metadata.is_empty() => actor.described(&id, result),
                 Some((id, result)) = downloads.next(), if !downloads.is_empty() => actor.fetched(&id, result),
                 Some(uid) = ended.recv() => entry_finished = actor.ended(uid),
                 else => break,
@@ -357,25 +373,6 @@ pub fn spawn(
         }
     });
     (cmd_tx, state_rx)
-}
-
-/// Fetches one Song, reusing cached audio when there is any.
-async fn fetch(
-    ytdlp: String,
-    cache_dir: PathBuf,
-    id: String,
-    cached: Option<PathBuf>,
-    progress: mpsc::UnboundedSender<(String, Arc<youtube::Metadata>)>,
-) -> anyhow::Result<(Arc<youtube::Metadata>, PathBuf)> {
-    let metadata = Arc::new(youtube::metadata(&ytdlp, &id).await?);
-    let file = match cached {
-        Some(file) if file.is_file() => file,
-        _ => {
-            _ = progress.send((id.clone(), metadata.clone()));
-            youtube::download(&ytdlp, &cache_dir, &id).await?
-        }
-    };
-    Ok((metadata, file))
 }
 
 /// The state actor's data: the [`State`] it owns and what it needs to play it.
@@ -392,6 +389,8 @@ struct Actor {
     history: History,
     /// Indexed audio files and their eviction order.
     cache: Cache,
+    /// Song IDs with in-flight metadata lookups.
+    describing: HashSet<String>,
     /// Song IDs with in-flight downloads, so repeated Entries share a job.
     fetching: HashMap<String, AbortHandle>,
 }
@@ -442,7 +441,25 @@ impl Actor {
         }
     }
 
-    /// Cancels work outside the window and selects new jobs in playback order.
+    /// Selects metadata lookups for the whole Queue, prioritizing upcoming Entries.
+    fn metadata_jobs(&self) -> Vec<String> {
+        const CONCURRENCY: usize = 4;
+        let mut selected = HashSet::new();
+        self.window()
+            .map(|i| &self.state.queue[i])
+            .chain(&self.state.queue)
+            .filter(|entry| {
+                !entry.described
+                    && entry.status == Status::Pending
+                    && !self.describing.contains(&entry.video_id)
+                    && selected.insert(entry.video_id.as_str())
+            })
+            .take(CONCURRENCY.saturating_sub(self.describing.len()))
+            .map(|entry| entry.video_id.clone())
+            .collect()
+    }
+
+    /// Cancels audio downloads outside the window and selects new jobs in playback order.
     fn prefetch(&mut self, concurrency: usize) -> Vec<(String, Option<PathBuf>)> {
         let window: Vec<_> = self.window().map(|i| &self.state.queue[i]).collect();
         for (id, handle) in &self.fetching {
@@ -455,16 +472,20 @@ impl Actor {
         let jobs: Vec<_> = window
             .into_iter()
             .filter(|entry| {
-                entry.status == Status::Pending
-                    && !self.fetching.contains_key(&entry.video_id)
-                    && selected.insert(entry.video_id.clone())
+                entry.status == Status::Pending && !self.fetching.contains_key(&entry.video_id)
             })
+            .filter(|entry| selected.insert(entry.video_id.as_str()))
             .take(concurrency.saturating_sub(self.fetching.len()))
+            // Reserve a slot for each earlier Song that is still waiting for metadata.
+            .filter(|entry| entry.described)
             .map(|entry| (entry.video_id.clone(), self.cache.find(&entry.video_id)))
             .collect();
 
         for entry in &mut self.state.queue {
-            if entry.status == Status::Pending && selected.contains(&entry.video_id) {
+            if entry.described
+                && entry.status == Status::Pending
+                && jobs.iter().any(|(id, _)| id == &entry.video_id)
+            {
                 entry.status = Status::Downloading;
             }
         }
@@ -473,50 +494,65 @@ impl Actor {
 
     /// Appends a pending Entry for `video_id`, added by `added_by`, to the Queue.
     fn add(&mut self, video_id: String, added_by: Option<String>) {
+        let previous = self
+            .state
+            .queue
+            .iter()
+            .find(|entry| entry.video_id == video_id && entry.described);
         self.state.queue.push(Entry {
             uid: Uuid::new_v4(),
-            title: video_id.clone(),
+            title: previous.map_or_else(|| video_id.clone(), |entry| entry.title.clone()),
             video_id,
-            duration: None,
-            artists: Vec::new(),
-            album: None,
+            duration: previous.and_then(|entry| entry.duration),
+            artists: previous.map_or_else(Vec::new, |entry| entry.artists.clone()),
+            album: previous.and_then(|entry| entry.album.clone()),
+            described: previous.is_some(),
             status: Status::Pending,
             added_by,
             file: None,
         });
     }
 
-    /// Shows the Song's metadata while its audio downloads.
-    fn describe(&mut self, id: &str, metadata: &youtube::Metadata) {
+    /// Publishes metadata for every Entry for the Song, including those outside the window.
+    fn described(&mut self, id: &str, result: anyhow::Result<youtube::Metadata>) {
+        self.describing.remove(id);
+        if let Err(error) = &result {
+            tracing::warn!("{id}: {error:#}");
+        }
         for entry in &mut self.state.queue {
-            if entry.video_id == id && entry.status == Status::Downloading {
-                entry.describe(metadata);
+            if entry.video_id == id && !entry.described {
+                match &result {
+                    Ok(metadata) => entry.describe(metadata),
+                    Err(_) => entry.status = Status::Error,
+                }
             }
+        }
+        if self
+            .state
+            .current_index
+            .is_some_and(|i| self.state.queue[i].status == Status::Error)
+        {
+            self.load(self.state.current_index, Reason::EndPlay);
         }
     }
 
-    /// Applies a finished or cancelled fetch to all Entries for this Song.
-    fn fetched(
-        &mut self,
-        id: &str,
-        result: Option<anyhow::Result<(Arc<youtube::Metadata>, PathBuf)>>,
-    ) {
+    /// Applies a finished or cancelled audio download to the described Entries for this Song.
+    fn fetched(&mut self, id: &str, result: Option<anyhow::Result<PathBuf>>) {
         self.fetching.remove(id);
         if let Some(result) = &result {
             match result {
-                Ok((_, file)) => self.cache.insert(file),
+                Ok(file) => self.cache.insert(file),
                 Err(error) => tracing::warn!("{id}: {error:#}"),
             }
         }
 
         let mut current_fetched = false;
         for (i, entry) in self.state.queue.iter_mut().enumerate() {
-            if entry.video_id != id || entry.status == Status::Ready {
+            if entry.video_id != id || !entry.described || entry.status == Status::Ready {
                 continue;
             }
             match &result {
-                Some(Ok((metadata, file))) => {
-                    entry.describe(metadata);
+                Some(Ok(file)) => {
                     entry.file = Some(file.clone());
                     entry.status = Status::Ready;
                 }
@@ -783,6 +819,7 @@ mod tests {
                 duration: None,
                 artists: Vec::new(),
                 album: None,
+                described: true,
                 status: Status::Pending,
                 added_by: None,
                 file: None,

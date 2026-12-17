@@ -57,6 +57,9 @@ struct SavedEntry {
     artists: Vec<String>,
     /// The Song's Album, if known.
     album: Option<String>,
+    /// Whether metadata was fetched, including Songs with no duration or credits.
+    #[serde(default)]
+    described: bool,
     /// Who added it; `None` for files from before it was recorded.
     #[serde(default)]
     added_by: Option<String>,
@@ -74,6 +77,7 @@ impl From<&State> for Saved {
             duration: e.duration,
             artists: e.artists.clone(),
             album: e.album.clone(),
+            described: e.described,
             added_by: e.added_by.clone(),
             file: e.file.clone(),
         });
@@ -94,6 +98,13 @@ impl Saved {
     /// Entries starts paused, so nothing plays until a Listener asks for it.
     fn restore(self, exists: impl Fn(&Path) -> bool) -> State {
         let restored = |e: SavedEntry| {
+            // Older state files only tracked the visible fields and audio path.
+            let described = e.described
+                || e.file.is_some()
+                || e.title != e.video_id
+                || e.duration.is_some()
+                || !e.artists.is_empty()
+                || e.album.is_some();
             let file = e.file.filter(|f| exists(f));
             Entry {
                 uid: e.uid,
@@ -102,6 +113,7 @@ impl Saved {
                 duration: e.duration,
                 artists: e.artists,
                 album: e.album,
+                described,
                 added_by: e.added_by,
                 status: match file {
                     Some(_) => Status::Ready,
@@ -334,10 +346,12 @@ mod tests {
         let (states, published) = watch::channel(State::default());
         let saving = save_changes(path.clone(), published); // runs once awaited
         let saved = parse(JSON.as_bytes()).unwrap();
-        states.send_replace(saved.clone().restore(|_| true));
+        let state = saved.restore(|_| true);
+        let expected = Saved::from(&state);
+        states.send_replace(state);
         drop(states); // the actor stops, so saving ends
         saving.await;
         let json = fs::read(&path).expect("the change is saved");
-        assert_eq!(parse(&json).unwrap(), saved);
+        assert_eq!(parse(&json).unwrap(), expected);
     }
 }
