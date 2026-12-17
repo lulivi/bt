@@ -133,40 +133,17 @@ setInterval(() => {
   }
 }, 1000);
 
-// Stay near the live edge. The browser plays from its own buffer, so what is buffered ahead
-// is how late this Listener hears the Radio (and its controls). Network hiccups grow that
-// buffer for good unless we catch up: gently by playing faster, or by jumping ahead.
-// Browsers append to `buffered` in ~1 s steps, so the real delay is the lowest reading
-// over a few seconds, not the latest one.
-// Tune these if phones stutter (raise LAG_FLOOR) or controls still feel slow (lower them).
-const LAG_FLOOR = 0.3; // seconds: never play faster with less than this buffered
-const LAG_CATCH_UP = 0.8; // seconds of delay above which we play faster
-const LAG_JUMP = 4; // seconds of delay above which we jump to the live edge
-const CATCH_UP_RATE = 1.1;
-const LAG_WINDOW = 4000; // ms of readings the delay is taken over
-let lagReadings = [];
+// Playback is always 1×. Between Jumps each Listener keeps whatever delay the network left it,
+// and that buffered audio cushions the next hiccup. Only a very large delay is skipped.
+const MAX_DELAY = 10; // seconds
+// Audio left buffered after a seek forward. If phones cut right after a Jump, try 0.8–1 s: Jumps
+// are then heard that much later.
+const LIVE_MARGIN = 0.3; // seconds
 
 setInterval(() => {
   if (!wantAudio || audio.paused || audio.buffered.length === 0) return;
-  const edge = audio.buffered.end(audio.buffered.length - 1);
-  const ahead = edge - audio.currentTime;
-  const now = Date.now();
-  lagReadings = lagReadings.filter((r) => now - r.at < LAG_WINDOW);
-  lagReadings.push({ at: now, ahead });
-  const delay = Math.min(...lagReadings.map((r) => r.ahead));
-
-  if (delay > LAG_JUMP) {
-    try {
-      audio.currentTime = edge - 1;
-      lagReadings = [];
-    } catch {
-      // Not seekable in this browser: playing faster still gets there.
-    }
-  }
-  if (ahead < LAG_FLOOR) audio.playbackRate = 1;
-  else if (delay > LAG_CATCH_UP) audio.playbackRate = CATCH_UP_RATE;
-  else audio.playbackRate = 1;
-}, 250);
+  if (audio.buffered.end(audio.buffered.length - 1) - audio.currentTime > MAX_DELAY) goLive();
+}, 1000);
 
 // Drop whatever is buffered and play from the live edge, so a change on the Radio is heard
 // now rather than a few seconds late. Every Listener does this, which also syncs them.
@@ -176,13 +153,12 @@ function goLive() {
   if (!MSE) return startStream(true);
   const b = audio.buffered;
   if (b.length === 0) return;
-  const target = b.end(b.length - 1) - LAG_FLOOR;
+  const target = b.end(b.length - 1) - LIVE_MARGIN;
   if (target - audio.currentTime < 0.2) return;
   try {
     audio.currentTime = target;
-    lagReadings = [];
   } catch {
-    // Not seekable in this browser: the catch-up above still gets there, just slower.
+    // Not seekable in this browser: the delay stays until the stream reconnects.
   }
 }
 
@@ -225,11 +201,10 @@ function jumpTo(at) {
   // Skip the old audio as far as it is already buffered.
   const b = audio.buffered;
   if (b.length === 0) return;
-  const target = Math.min(audio.currentTime + (at - now), b.end(b.length - 1) - LAG_FLOOR);
+  const target = Math.min(audio.currentTime + (at - now), b.end(b.length - 1) - LIVE_MARGIN);
   if (target > audio.currentTime + 0.2) {
     try {
       audio.currentTime = target;
-      lagReadings = [];
     } catch {
       // Not seekable: the hold still keeps the old Song quiet.
     }

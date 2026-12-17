@@ -242,6 +242,21 @@ async fn choosing_a_song_from_the_queue_plays_it_for_every_listener() {
 }
 
 #[tokio::test]
+async fn only_a_large_delay_is_skipped_and_the_speed_is_left_alone() {
+    let (_bt, _ws, mut chrome) = listening("").await;
+    // Playing slowly builds up delay, as late audio from the network would.
+    chrome.eval("audio.playbackRate = 0.1").await;
+    // At this speed only a skip can get this far in time.
+    chrome
+        .until(
+            "the skip to live",
+            Duration::from_secs(20),
+            "audio.currentTime > 9 && audio.playbackRate === 0.1",
+        )
+        .await;
+}
+
+#[tokio::test]
 async fn without_mse_a_jump_reconnects_the_stream() {
     let (_bt, mut ws, mut chrome) = listening("delete window.MediaSource;").await;
     assert_eq!(
