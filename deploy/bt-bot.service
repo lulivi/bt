@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Lorena Jiménez, Luis Liñán
+# SPDX-License-Identifier: MIT
+
+[Unit]
+Description=Telegram control panel for bt
+ConditionPathExists=%h/.config/bt/telegram.env
+
+[Service]
+EnvironmentFile=%h/.config/bt/telegram.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/bt-bot
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
