@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/lulivi/bt/compare/v0.1.1...v0.1.2) - 2026-12-18
+
+### Added
+
+- turn bt on and off from a Telegram bot ([#61](https://github.com/lulivi/bt/pull/61))
+- prefetch upcoming songs and limit the audio cache ([#58](https://github.com/lulivi/bt/pull/58))
+
+### Fixed
+
+- play at normal speed between Jumps ([#59](https://github.com/lulivi/bt/pull/59))
+- handle shutdown signals before announcing readiness ([#64](https://github.com/lulivi/bt/pull/64))
+
 ## [0.1.1](https://github.com/lulivi/bt/compare/v0.1.0...v0.1.1) - 2026-12-07
 
 ### Added
