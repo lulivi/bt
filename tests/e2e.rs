@@ -483,7 +483,11 @@ async fn invalid_links_are_rejected_without_running_anything() {
     assert_eq!(ws.recv().await["type"], "error");
     // Give a wrongly started yt-dlp time to show up.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!bt.ytdlp_log().exists(), "yt-dlp was called");
+    let log = std::fs::read_to_string(bt.ytdlp_log()).unwrap_or_default();
+    assert!(
+        log.lines().all(|line| line == "-U"),
+        "yt-dlp was called: {log}"
+    );
 }
 
 #[tokio::test]
@@ -1006,6 +1010,19 @@ async fn stopping_bt_saves_the_plays_in_progress() {
     let file = std::fs::read_to_string(bt.dir().join("data/history/lorena.jsonl")).unwrap();
     let play: Value = serde_json::from_str(file.trim()).unwrap();
     assert_eq!(play["reason_end"], "logout");
+}
+
+#[tokio::test]
+async fn yt_dlp_updates_itself_on_startup() {
+    let bt = Bt::start(2);
+    for _ in 0..50 {
+        let log = std::fs::read_to_string(bt.ytdlp_log()).unwrap_or_default();
+        if log.lines().any(|line| line == "-U") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("yt-dlp -U never ran");
 }
 
 #[test]

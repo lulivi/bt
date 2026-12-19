@@ -114,6 +114,7 @@ async fn main() -> anyhow::Result<()> {
         download_concurrency: settings.download_concurrency,
     };
     tokio::try_join!(radio::check(&config.ffmpeg), youtube::check(&config.ytdlp))?;
+    tokio::spawn(youtube::keep_updated(config.ytdlp.clone()));
     std::fs::create_dir_all(&config.cache_dir)
         .with_context(|| format!("creating {}", config.cache_dir.display()))?;
     let state_file = settings.state_file;

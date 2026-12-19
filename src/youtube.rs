@@ -87,6 +87,28 @@ impl YtDlp {
     }
 }
 
+/// How often [`keep_updated`] updates yt-dlp.
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Runs `yt-dlp -U` now and every [`UPDATE_EVERY`], logging the result: YouTube's changes break
+/// older yt-dlp releases.
+pub async fn keep_updated(ytdlp: YtDlp) {
+    let mut every = tokio::time::interval(UPDATE_EVERY);
+    loop {
+        every.tick().await;
+        match run(ytdlp.command().arg("-U")).await {
+            Ok(out) => tracing::info!(
+                "yt-dlp -U: {}",
+                String::from_utf8_lossy(&out)
+                    .lines()
+                    .last()
+                    .unwrap_or_default()
+            ),
+            Err(error) => tracing::warn!("updating yt-dlp: {error:#}"),
+        }
+    }
+}
+
 /// Checks that yt-dlp runs and finds [`YtDlp::js_runtime`], from the `JS runtimes:` line of
 /// `yt-dlp -v`. Without that line, it warns and lets bt start.
 ///

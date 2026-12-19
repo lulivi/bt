@@ -26,4 +26,4 @@ ENV PATH=/opt/yt-dlp:$PATH \
     XDG_CACHE_HOME=/tmp/cache
 VOLUME /data
 EXPOSE 3000
-ENTRYPOINT ["sh", "-c", "yt-dlp -U || true; exec bt"]
+ENTRYPOINT ["bt"]
