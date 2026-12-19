@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Lorena Jiménez, Luis Liñán
 # SPDX-License-Identifier: MIT
 #
-# Stands in for yt-dlp in tests (CI can't rely on YouTube).
+# Stands in for yt-dlp in tests (CI can't rely on YouTube). Every call must start with
+# `--no-js-runtimes --js-runtimes <runtime>`, the runtime being FAKE_YTDLP_JS_RUNTIME (default node);
+# those arguments are dropped before the rest is logged and read:
 #   yt-dlp -J --no-playlist -- <id>                 → metadata JSON
 #   yt-dlp -f bestaudio -o <tmpl> --print … -- <id> → writes a sine wave, prints its path
 # The ID "unavailable" fails like a removed video.
@@ -10,6 +12,13 @@
 # FAKE_YTDLP_RELEASE: when set, an audio download waits for a file named after its ID here.
 set -eu
 prev_arg=
+
+runtime=${FAKE_YTDLP_JS_RUNTIME:-node}
+if [ "$#" -lt 3 ] || [ "$1 $2 $3" != "--no-js-runtimes --js-runtimes $runtime" ]; then
+  echo "fake yt-dlp: expected --no-js-runtimes --js-runtimes $runtime first, got: $*" >&2
+  exit 2
+fi
+shift 3
 
 if [ -n "${FAKE_YTDLP_LOG:-}" ]; then
   echo "$*" >>"$FAKE_YTDLP_LOG"

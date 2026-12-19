@@ -67,13 +67,32 @@ pub struct Metadata {
     pub album: Option<String>,
 }
 
+/// How to run yt-dlp.
+#[derive(Clone)]
+pub struct YtDlp {
+    /// The yt-dlp binary.
+    pub bin: String,
+    /// The JavaScript runtime yt-dlp solves YouTube's challenges with, as `name[:path]`.
+    pub js_runtime: String,
+}
+
+/// Building yt-dlp commands.
+impl YtDlp {
+    /// Returns a yt-dlp command that uses only [`YtDlp::js_runtime`].
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.bin);
+        cmd.args(["--no-js-runtimes", "--js-runtimes", &self.js_runtime]);
+        cmd
+    }
+}
+
 /// Fetches a Song's metadata: `yt-dlp -J --no-playlist -- <id>`.
 ///
 /// # Errors
 ///
 /// Fails if yt-dlp does, or its output can't be parsed.
-pub async fn metadata(ytdlp: &str, id: &str) -> anyhow::Result<Metadata> {
-    let out = run(Command::new(ytdlp).args(["-J", "--no-playlist", "--", id])).await?;
+pub async fn metadata(ytdlp: &YtDlp, id: &str) -> anyhow::Result<Metadata> {
+    let out = run(ytdlp.command().args(["-J", "--no-playlist", "--", id])).await?;
     parse_metadata(&out).context("parsing yt-dlp metadata")
 }
 
@@ -113,13 +132,14 @@ fn parse_metadata(json: &[u8]) -> serde_json::Result<Metadata> {
 /// # Errors
 ///
 /// Fails if yt-dlp does, or it doesn't produce the file it reports.
-pub async fn download(ytdlp: &str, cache: &Path, id: &str) -> anyhow::Result<PathBuf> {
+pub async fn download(ytdlp: &YtDlp, cache: &Path, id: &str) -> anyhow::Result<PathBuf> {
     let staging = tempfile::Builder::new()
         .prefix(DOWNLOAD_PREFIX)
         .tempdir_in(cache)
         .context("creating audio staging directory")?;
     let template = staging.path().join(format!("{id}.%(ext)s"));
-    let out = run(Command::new(ytdlp)
+    let out = run(ytdlp
+        .command()
         .args(["-f", "bestaudio", "-o"])
         .arg(template)
         .args(["--print", "after_move:filepath", "--", id]))

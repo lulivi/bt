@@ -255,8 +255,8 @@ pub enum Command {
 pub struct Config {
     /// The ffmpeg binary.
     pub ffmpeg: String,
-    /// The yt-dlp binary.
-    pub ytdlp: String,
+    /// How to run yt-dlp.
+    pub ytdlp: youtube::YtDlp,
     /// Where audio is downloaded.
     pub cache_dir: PathBuf,
     /// Maximum bytes of cached audio outside the protection of the prefetch window.

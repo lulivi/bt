@@ -33,6 +33,8 @@ struct File {
     ffmpeg: Option<String>,
     /// See [`Settings::ytdlp`].
     ytdlp: Option<String>,
+    /// See [`Settings::js_runtime`].
+    js_runtime: Option<String>,
     /// The origin Listeners open; required with `access`.
     public_url: Option<String>,
     /// Each invited person's name and token.
@@ -59,6 +61,8 @@ pub struct Settings {
     pub ffmpeg: String,
     /// The yt-dlp binary.
     pub ytdlp: String,
+    /// yt-dlp's JavaScript runtime, as `name[:path]`.
+    pub js_runtime: String,
     /// The Access links, or `None` to let anyone in.
     pub access: Option<Access>,
 }
@@ -146,6 +150,7 @@ pub fn load(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Settings> {
         .map_or_else(|| data.join("history"), |(v, _)| v.into());
     let ffmpeg = or(pick("BT_FFMPEG", "ffmpeg", file.ffmpeg), "ffmpeg");
     let ytdlp = or(pick("BT_YTDLP", "ytdlp", file.ytdlp), "yt-dlp");
+    let js_runtime = or(pick("BT_JS_RUNTIME", "js_runtime", file.js_runtime), "node");
 
     let public_url = pick("BT_PUBLIC_URL", "public_url", file.public_url)
         .map(|(url, from)| auth::public_url(&url).context(from))
@@ -186,6 +191,7 @@ pub fn load(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Settings> {
         history_dir,
         ffmpeg,
         ytdlp,
+        js_runtime,
         access,
     })
 }
@@ -251,6 +257,7 @@ mod tests {
         assert_eq!(s.state_file, PathBuf::from("state.json"));
         assert_eq!(s.history_dir, PathBuf::from("history"));
         assert_eq!((s.ffmpeg.as_str(), s.ytdlp.as_str()), ("ffmpeg", "yt-dlp"));
+        assert_eq!(s.js_runtime, "node");
         assert!(s.access.is_none());
 
         let s = load_with(None, &[("HOME", "/h")]).unwrap();
@@ -285,7 +292,7 @@ mod tests {
     fn reads_the_file_and_env_overrides_it() {
         let config = format!(
             "addr = \"0.0.0.0:80\"\ncache_dir = \"/c\"\nstate_file = \"/s.json\"\n\
-             ffmpeg = \"/f\"\nytdlp = \"/y\"\npublic_url = \"https://bt.example.com\"\n\
+             ffmpeg = \"/f\"\nytdlp = \"/y\"\njs_runtime = \"deno:/d\"\npublic_url = \"https://bt.example.com\"\n\
              [access]\nlorena = \"{A}\"\n"
         );
         let s = load_with(Some(&config), &[]).unwrap();
@@ -294,6 +301,7 @@ mod tests {
         assert_eq!(s.cache_dir, PathBuf::from("/c"));
         assert_eq!(s.state_file, PathBuf::from("/s.json"));
         assert_eq!((s.ffmpeg.as_str(), s.ytdlp.as_str()), ("/f", "/y"));
+        assert_eq!(s.js_runtime, "deno:/d");
         let links: Vec<_> = s
             .access
             .unwrap()
@@ -305,10 +313,15 @@ mod tests {
         let tokens = format!("luis:{B}");
         let s = load_with(
             Some(&config),
-            &[("BT_ADDR", "127.0.0.1:1"), ("BT_ACCESS_TOKENS", &tokens)],
+            &[
+                ("BT_ADDR", "127.0.0.1:1"),
+                ("BT_ACCESS_TOKENS", &tokens),
+                ("BT_JS_RUNTIME", "bun"),
+            ],
         )
         .unwrap();
         assert_eq!(s.addr.to_string(), "127.0.0.1:1");
+        assert_eq!(s.js_runtime, "bun");
         assert_eq!(s.cache_dir, PathBuf::from("/c"));
         let links: Vec<_> = s
             .access

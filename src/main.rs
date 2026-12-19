@@ -105,7 +105,10 @@ async fn main() -> anyhow::Result<()> {
     }
     let config = state::Config {
         ffmpeg: settings.ffmpeg,
-        ytdlp: settings.ytdlp,
+        ytdlp: youtube::YtDlp {
+            bin: settings.ytdlp,
+            js_runtime: settings.js_runtime,
+        },
         cache_dir: settings.cache_dir,
         cache_max_bytes: settings.cache_max_bytes,
         download_concurrency: settings.download_concurrency,
