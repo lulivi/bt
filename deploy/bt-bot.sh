@@ -90,7 +90,8 @@ press() {
   esac
   json editMessageText chat_id="$CHAT_ID" message_id="$2" text="⏳ $busy…" >/dev/null # no reply_markup: no buttons
   case $3 in
-    on) systemctl --user start bt || note="⚠️ start failed" ;;
+    # reset-failed: after systemd gave up restarting bt, a plain start is refused.
+    on) { systemctl --user reset-failed bt 2>/dev/null; systemctl --user start bt; } || note="⚠️ start failed" ;;
     off) systemctl --user stop bt || note="⚠️ stop failed" ;;
     logs) send_logs || note="⚠️ logs failed" ;;
   esac

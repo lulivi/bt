@@ -37,7 +37,7 @@ deploy-app: build-release
 	scp $(RELEASE_BIN) $(DEPLOY_HOST):.local/bin/bt.new
 	scp deploy/bt.service $(DEPLOY_HOST):.config/systemd/user/bt.service
 	ssh $(DEPLOY_HOST) 'mv ~/.local/bin/bt.new ~/.local/bin/bt'
-	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt && systemctl --user restart bt'
+	ssh $(DEPLOY_HOST) 'systemctl --user daemon-reload && systemctl --user enable bt && { systemctl --user reset-failed bt; systemctl --user restart bt; }'
 
 deploy-bot:
 	ssh $(DEPLOY_HOST) 'mkdir -p ~/.local/bin ~/.config/systemd/user'
