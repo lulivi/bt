@@ -144,11 +144,18 @@ async fn prefetch_follows_the_queue_and_evicted_entries_can_play_again() {
         8,
         "{log}"
     );
-    assert_eq!(
-        log.lines().filter(|line| line.starts_with("-f ")).count(),
-        3,
+    let downloads: Vec<_> = log.lines().filter(|line| line.starts_with("-f ")).collect();
+    assert_eq!(downloads.len(), 3, "{log}");
+    // Each download reuses its metadata's info JSON instead of solving YouTube's challenge again.
+    assert!(
+        downloads
+            .iter()
+            .all(|line| line.contains("--load-info-json")),
         "{log}"
     );
+    let cache = bt.dir().join("cache");
+    assert!(!cache.join("aaaaaaaaaaa.info.json").exists());
+    assert!(cache.join("ddddddddddd.info.json").is_file());
 
     let promoted = &initial["queue"][5]["uid"];
     ws.send(json!({"type": "playNext", "uid": promoted})).await;
@@ -194,6 +201,21 @@ async fn prefetch_follows_the_queue_and_evicted_entries_can_play_again() {
         s["currentIndex"] == 8 && status(s, 8) == "ready"
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_stale_info_json_falls_back_to_a_full_download() {
+    let bt = Bt::start_with(2, vec![("FAKE_YTDLP_STALE", "1".into())]);
+    let mut ws = bt.ws().await;
+    ws.add("https://youtu.be/aaaaaaaaaaa").await;
+    ws.until("the song ready", |s| status(s, 0) == "ready")
+        .await;
+    let log = std::fs::read_to_string(bt.ytdlp_log()).unwrap();
+    let downloads: Vec<_> = log.lines().filter(|line| line.starts_with("-f ")).collect();
+    assert_eq!(downloads.len(), 2, "{log}");
+    assert!(downloads[0].contains("--load-info-json"), "{log}");
+    assert!(downloads[1].ends_with("-- aaaaaaaaaaa"), "{log}");
+    assert!(!bt.dir().join("cache/aaaaaaaaaaa.info.json").exists());
 }
 
 #[tokio::test]
@@ -260,6 +282,7 @@ async fn concurrent_prefetch_waits_for_the_first_entry_and_cancels_obsolete_down
     let names: Vec<_> = std::fs::read_dir(bt.dir().join("cache"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
+        .filter(|name| !name.to_string_lossy().ends_with(".info.json"))
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
 }

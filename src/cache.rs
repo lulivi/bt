@@ -35,7 +35,7 @@ struct Audio {
 }
 
 impl Cache {
-    /// Indexes audio from previous runs and removes abandoned staging directories.
+    /// Indexes audio from previous runs and removes abandoned staging directories and info JSONs.
     pub fn open(dir: &Path, max_bytes: u64) -> Self {
         let mut cache = Self {
             max_bytes,
@@ -54,6 +54,14 @@ impl Cache {
                     };
                     let path = entry.path();
                     if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(youtube::INFO_JSON)
+                    {
+                        if let Err(error) = fs::remove_file(&path) {
+                            tracing::warn!("removing {}: {error}", path.display());
+                        }
+                    } else if entry
                         .file_name()
                         .to_string_lossy()
                         .starts_with(DOWNLOAD_PREFIX)
@@ -168,6 +176,8 @@ mod tests {
         let b = dir.path().join("bbbbbbbbbbb.webm");
         let c = dir.path().join("ccccccccccc.webm");
         let unrelated = dir.path().join("notes.txt");
+        let info = dir.path().join("ddddddddddd.info.json");
+        fs::write(&info, "{}").unwrap();
         for (path, seconds) in [(&a, 1), (&b, 2), (&c, 3), (&unrelated, 4)] {
             fs::write(path, [0; 8]).unwrap();
             File::open(path)
@@ -178,6 +188,7 @@ mod tests {
 
         let mut cache = Cache::open(dir.path(), 16);
         cache.touch(&a);
+        assert!(!info.exists());
         let mut restored = Cache::open(dir.path(), 16);
         assert_eq!(restored.trim(&["ccccccccccc"].into()), [b]);
         assert_eq!(restored.find("aaaaaaaaaaa"), Some(a.clone()));
