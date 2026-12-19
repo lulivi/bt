@@ -3,7 +3,7 @@
 `make deploy` cross-compiles a static binary and installs it on any Linux host over SSH as a systemd **user** service (`deploy/bt.service`).
 
 On the host, once:
-- put `ffmpeg`, `yt-dlp` and `deno` in `PATH` (`~/.local/bin` works);
+- put `ffmpeg`, `yt-dlp` and `node` (Node ≥ 22) in `PATH` (`~/.local/bin` works). Debian and Raspberry Pi OS ship an older Node: untar the [prebuilt binaries](https://nodejs.org/en/download) and link their `bin/node` into `~/.local/bin`;
 - run `loginctl enable-linger <user>` so the service runs without an open session.
 
 Then, from your machine:
