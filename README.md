@@ -36,7 +36,7 @@ We’re building the experience, one song at a time. The goal: less friction, mo
 
 bt is an internet radio: the server downloads each song's audio with `yt-dlp`, plays the shared queue itself and broadcasts one MP3 stream that every listener's browser plays ([why](docs/adr/0001-server-side-radio.md)).
 
-> Extracting audio with yt-dlp goes against YouTube's Terms of Service. This is for private use, at your own risk. Keep yt-dlp up to date (`yt-dlp -U`).
+> Extracting audio with yt-dlp goes against YouTube's Terms of Service. This is for private use, at your own risk. bt keeps yt-dlp up to date: it runs `yt-dlp -U` on startup and every day, so the yt-dlp file must be writable by the user bt runs as.
 
 ## Requirements
 
@@ -62,7 +62,7 @@ To try bt without installing ffmpeg, yt-dlp and Node, you need just [rustup](htt
 make docker-run   # then open http://localhost:3000 and press "Connect audio"
 ```
 
-It builds a static bt, puts it in an image with ffmpeg, Node and yt-dlp (updated on every start), and keeps the queue and downloaded audio in `./data`. Ctrl-C stops it. To [configure](docs/configuration.md) it, run the image with `BT_*` variables:
+It builds a static bt, puts it in an image with ffmpeg, Node and yt-dlp, and keeps the queue and downloaded audio in `./data`. Ctrl-C stops it. To [configure](docs/configuration.md) it, run the image with `BT_*` variables:
 
 ```sh
 docker run --rm -p 127.0.0.1:3000:3000 -v ./data:/data --user "$(id -u):$(id -g)" \

@@ -6,6 +6,7 @@
 # `--no-js-runtimes --js-runtimes <runtime>`, the runtime being FAKE_YTDLP_JS_RUNTIME (default node);
 # those arguments are dropped before the rest is logged and read:
 #   yt-dlp --no-js-runtimes --js-runtimes <r> -v    → reports the runtime (or none) like yt-dlp
+#   yt-dlp -U                                       → reports it is up to date
 #   yt-dlp -J --no-playlist -- <id>                 → metadata JSON
 #   yt-dlp -f bestaudio -o <tmpl> --print … -- <id> → writes a sine wave, prints its path
 #   yt-dlp -f bestaudio … --load-info-json <file>   → the same, for the ID in that metadata JSON
@@ -34,6 +35,10 @@ shift 3
 
 if [ -n "${FAKE_YTDLP_LOG:-}" ]; then
   echo "$*" >>"$FAKE_YTDLP_LOG"
+fi
+if [ "$*" = -U ]; then
+  echo "yt-dlp is up to date (fake)"
+  exit 0
 fi
 
 mode=download

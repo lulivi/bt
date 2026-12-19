@@ -87,6 +87,28 @@ impl YtDlp {
     }
 }
 
+/// How often [`keep_updated`] updates yt-dlp.
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Runs `yt-dlp -U` now and every [`UPDATE_EVERY`], logging the result: YouTube's changes break
+/// older yt-dlp releases.
+pub async fn keep_updated(ytdlp: YtDlp) {
+    let mut every = tokio::time::interval(UPDATE_EVERY);
+    loop {
+        every.tick().await;
+        match run(ytdlp.command().arg("-U")).await {
+            Ok(out) => tracing::info!(
+                "yt-dlp -U: {}",
+                String::from_utf8_lossy(&out)
+                    .lines()
+                    .last()
+                    .unwrap_or_default()
+            ),
+            Err(error) => tracing::warn!("updating yt-dlp: {error:#}"),
+        }
+    }
+}
+
 /// Checks that yt-dlp runs and finds [`YtDlp::js_runtime`], from the `JS runtimes:` line of
 /// `yt-dlp -v`. Without that line, it warns and lets bt start.
 ///
@@ -271,7 +293,8 @@ async fn fetch(
 ///
 /// # Errors
 ///
-/// Fails if `cmd` can't be started or exits unsuccessfully; the error includes its standard error.
+/// Fails if `cmd` can't be started or exits unsuccessfully; the error includes [`errors`] from its
+/// standard error.
 async fn run(cmd: &mut Command) -> anyhow::Result<Vec<u8>> {
     let out = cmd
         .stdin(std::process::Stdio::null())
@@ -283,15 +306,34 @@ async fn run(cmd: &mut Command) -> anyhow::Result<Vec<u8>> {
         bail!(
             "yt-dlp failed ({}): {}",
             out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
+            errors(&String::from_utf8_lossy(&out.stderr))
         );
     }
     Ok(out.stdout)
 }
 
+/// Returns yt-dlp's `ERROR:` lines from `stderr`, else its last 5 lines, on one line.
+fn errors(stderr: &str) -> String {
+    let lines: Vec<_> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let errors: Vec<_> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("ERROR:"))
+        .collect();
+    if errors.is_empty() {
+        lines[lines.len().saturating_sub(5)..].join(" | ")
+    } else {
+        errors.join(" | ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_metadata, video_id};
+    use super::{errors, parse_metadata, video_id};
 
     const ID: &str = "dQw4w9WgXcQ";
 
@@ -386,5 +428,14 @@ mod tests {
         ] {
             assert_eq!(video_id(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn errors_keep_only_what_went_wrong() {
+        let stderr = "WARNING: [youtube] a warning\nERROR: [youtube] x: Video unavailable\n\n";
+        assert_eq!(errors(stderr), "ERROR: [youtube] x: Video unavailable");
+        let stderr = "1\n2\n3\n4\n5\n6\n";
+        assert_eq!(errors(stderr), "2 | 3 | 4 | 5 | 6");
+        assert_eq!(errors(""), "");
     }
 }
