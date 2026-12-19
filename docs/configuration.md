@@ -33,4 +33,4 @@ lorena = "<uuid>"
 luis = "<uuid>"
 ```
 
-bt logs which config file it read on startup.
+bt logs which config file it read on startup. Then it checks that `ffmpeg`, `yt-dlp` and the JavaScript runtime work, and refuses to start, naming the setting, if one doesn't.

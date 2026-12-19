@@ -86,6 +86,48 @@ impl YtDlp {
     }
 }
 
+/// Checks that yt-dlp runs and finds [`YtDlp::js_runtime`], from the `JS runtimes:` line of
+/// `yt-dlp -v`. Without that line, it warns and lets bt start.
+///
+/// # Errors
+///
+/// Fails, naming the setting, if yt-dlp can't be started or finds no JavaScript runtime.
+pub async fn check(ytdlp: &YtDlp) -> anyhow::Result<()> {
+    let out = ytdlp
+        .command()
+        .arg("-v")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .with_context(|| format!("running {} (ytdlp / BT_YTDLP)", ytdlp.bin))?;
+    // Without a URL yt-dlp exits unsuccessfully, after printing its debug header.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    match stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("[debug] JS runtimes: "))
+    {
+        Some(found) if found.starts_with("none") => {
+            let warnings: String = stderr
+                .lines()
+                .filter(|line| line.starts_with("WARNING"))
+                .map(|line| format!(" {line}"))
+                .collect();
+            bail!(
+                "yt-dlp can't use the JavaScript runtime {:?} (js_runtime / BT_JS_RUNTIME): \
+                 JS runtimes: {found}{warnings}",
+                ytdlp.js_runtime
+            )
+        }
+        Some(found) => tracing::info!("yt-dlp's JavaScript runtime: {found}"),
+        None => tracing::warn!(
+            "can't tell whether yt-dlp finds the JavaScript runtime {:?}: {}",
+            ytdlp.js_runtime,
+            stderr.trim()
+        ),
+    }
+    Ok(())
+}
+
 /// Fetches a Song's metadata: `yt-dlp -J --no-playlist -- <id>`.
 ///
 /// # Errors

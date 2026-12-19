@@ -5,6 +5,7 @@
 # Stands in for yt-dlp in tests (CI can't rely on YouTube). Every call must start with
 # `--no-js-runtimes --js-runtimes <runtime>`, the runtime being FAKE_YTDLP_JS_RUNTIME (default node);
 # those arguments are dropped before the rest is logged and read:
+#   yt-dlp --no-js-runtimes --js-runtimes <r> -v    → reports the runtime (or none) like yt-dlp
 #   yt-dlp -J --no-playlist -- <id>                 → metadata JSON
 #   yt-dlp -f bestaudio -o <tmpl> --print … -- <id> → writes a sine wave, prints its path
 # The ID "unavailable" fails like a removed video.
@@ -14,6 +15,15 @@ set -eu
 prev_arg=
 
 runtime=${FAKE_YTDLP_JS_RUNTIME:-node}
+if [ "$#" -eq 4 ] && [ "$4" = -v ]; then
+  if [ "$1 $2 $3" = "--no-js-runtimes --js-runtimes $runtime" ]; then
+    echo "[debug] JS runtimes: $runtime-0" >&2
+  else
+    echo "[debug] JS runtimes: none" >&2
+  fi
+  echo "yt-dlp: error: You must provide at least one URL." >&2
+  exit 2
+fi
 if [ "$#" -lt 3 ] || [ "$1 $2 $3" != "--no-js-runtimes --js-runtimes $runtime" ]; then
   echo "fake yt-dlp: expected --no-js-runtimes --js-runtimes $runtime first, got: $*" >&2
   exit 2

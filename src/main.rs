@@ -91,8 +91,8 @@ impl AddLimit {
 ///
 /// # Errors
 ///
-/// Fails if the configuration is invalid, the files can't be set up, ffmpeg doesn't start or the
-/// address can't be bound.
+/// Fails if the configuration is invalid, ffmpeg, yt-dlp or its JavaScript runtime can't be run,
+/// the files can't be set up, or the address can't be bound.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -113,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
         cache_max_bytes: settings.cache_max_bytes,
         download_concurrency: settings.download_concurrency,
     };
+    tokio::try_join!(radio::check(&config.ffmpeg), youtube::check(&config.ytdlp))?;
     std::fs::create_dir_all(&config.cache_dir)
         .with_context(|| format!("creating {}", config.cache_dir.display()))?;
     let state_file = settings.state_file;
