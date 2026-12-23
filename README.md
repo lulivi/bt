@@ -42,7 +42,7 @@ bt is an internet radio: the server downloads each song's audio with `yt-dlp`, p
 
 - [rustup](https://rustup.rs) (the toolchain in `rust-toolchain.toml` installs itself)
 - `ffmpeg`
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp#installation) (the standalone release build) and [`deno`](https://deno.com) (yt-dlp needs a JS runtime for YouTube)
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp#installation) (the standalone release build) and [Node](https://nodejs.org/en/download) ≥ 22 as `node` (yt-dlp needs a JS runtime for YouTube; [another runtime](docs/configuration.md) works too)
 - For `make check`: `shellcheck` and [`actionlint`](https://github.com/rhysd/actionlint)
 
 ## Develop
@@ -56,13 +56,13 @@ The tests use real ffmpeg and a fake yt-dlp (`tests/fake-yt-dlp.sh`), so they do
 
 ## Run in Docker
 
-To try bt without installing ffmpeg, yt-dlp and deno, you need just [rustup](https://rustup.rs) and Docker (on Linux or macOS):
+To try bt without installing ffmpeg, yt-dlp and Node, you need just [rustup](https://rustup.rs) and Docker (on Linux or macOS):
 
 ```sh
 make docker-run   # then open http://localhost:3000 and press "Connect audio"
 ```
 
-It builds a static bt, puts it in an image with ffmpeg, deno and yt-dlp (updated on every start), and keeps the queue and downloaded audio in `./data`. Ctrl-C stops it. To [configure](docs/configuration.md) it, run the image with `BT_*` variables:
+It builds a static bt, puts it in an image with ffmpeg, Node and yt-dlp (updated on every start), and keeps the queue and downloaded audio in `./data`. Ctrl-C stops it. To [configure](docs/configuration.md) it, run the image with `BT_*` variables:
 
 ```sh
 docker run --rm -p 127.0.0.1:3000:3000 -v ./data:/data --user "$(id -u):$(id -g)" \
@@ -71,7 +71,7 @@ docker run --rm -p 127.0.0.1:3000:3000 -v ./data:/data --user "$(id -u):$(id -g)
 
 ## Download a release
 
-The [latest release](https://github.com/lulivi/bt/releases/latest) has static Linux binaries for `x86_64` and `aarch64`. They need `ffmpeg`, `yt-dlp` and `deno` in `PATH` (see [Requirements](#requirements)).
+The [latest release](https://github.com/lulivi/bt/releases/latest) has static Linux binaries for `x86_64` and `aarch64`. They need `ffmpeg`, `yt-dlp` and `node` in `PATH` (see [Requirements](#requirements)).
 
 ```sh
 target=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl

@@ -3,12 +3,16 @@
 
 [Unit]
 Description=bt, Better Together shared radio
+# A broken setup fails bt's startup check in seconds: give up after 5 tries instead of looping.
+StartLimitIntervalSec=5min
+StartLimitBurst=5
 
 [Service]
 ExecStart=%h/.local/bin/bt
 WorkingDirectory=%h/.local/share/bt
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
+RestartSec=10s
 
 [Install]
 WantedBy=default.target

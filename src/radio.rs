@@ -140,6 +140,27 @@ impl Drop for Decoder {
     }
 }
 
+/// Checks that `ffmpeg -version` runs and succeeds.
+///
+/// # Errors
+///
+/// Fails, naming the setting, if it can't be started or exits unsuccessfully.
+pub async fn check(ffmpeg: &str) -> anyhow::Result<()> {
+    let out = tokio::process::Command::new(ffmpeg)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .with_context(|| format!("running {ffmpeg} (ffmpeg / BT_FFMPEG)"))?;
+    anyhow::ensure!(
+        out.status.success(),
+        "{ffmpeg} -version failed ({}) (ffmpeg / BT_FFMPEG): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(())
+}
+
 /// Starts the encoder and the mixer.
 ///
 /// When a decoder runs out, the mixer sends its Entry's uid on `ended`. If the encoder exits, so

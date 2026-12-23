@@ -22,6 +22,9 @@
 #ffmpeg = "ffmpeg"
 #ytdlp = "yt-dlp"
 
+# yt-dlp's JavaScript runtime: deno, node, bun or quickjs, optionally with :<path>.
+#js_runtime = "node"
+
 # The origin listeners open, without a path; required with [access].
 #public_url = "https://bt.example.com"
 

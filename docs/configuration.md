@@ -14,6 +14,7 @@ Each setting also has a `BT_*` environment variable, which overrides it.
 | `history_dir` | `BT_HISTORY_DIR` | `~/.local/share/bt/history` | Each listener's [listening history](access.md#listening-history); only used with access links |
 | `ffmpeg` | `BT_FFMPEG` | `ffmpeg` (from `PATH`) | ffmpeg binary |
 | `ytdlp` | `BT_YTDLP` | `yt-dlp` (from `PATH`) | yt-dlp binary |
+| `js_runtime` | `BT_JS_RUNTIME` | `node` (from `PATH`) | The JavaScript runtime yt-dlp solves YouTube's challenges with, as yt-dlp's `--js-runtimes` takes it: `deno`, `node`, `bun` or `quickjs`, optionally with `:<path>` (e.g. `deno:/opt/deno/bin/deno`) |
 | `public_url` | `BT_PUBLIC_URL` | — | The origin listeners open, e.g. `https://bt.example.com` (no path: bt runs at the root of its host); required with access links |
 | `[access]` | `BT_ACCESS_TOKENS` | none (anyone can use bt) | [Access links](access.md): a `name = "uuid"` table, or `name:uuid,name:uuid` in the variable, which replaces the whole table |
 
@@ -32,4 +33,4 @@ lorena = "<uuid>"
 luis = "<uuid>"
 ```
 
-bt logs which config file it read on startup.
+bt logs which config file it read on startup. Then it checks that `ffmpeg`, `yt-dlp` and the JavaScript runtime work, and refuses to start, naming the setting, if one doesn't.

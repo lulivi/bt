@@ -3,7 +3,7 @@
 `make deploy` cross-compiles a static binary and installs it on any Linux host over SSH as a systemd **user** service (`deploy/bt.service`).
 
 On the host, once:
-- put `ffmpeg`, `yt-dlp` and `deno` in `PATH` (`~/.local/bin` works);
+- put `ffmpeg`, `yt-dlp` and `node` (Node ≥ 22) in `PATH` (`~/.local/bin` works). Debian and Raspberry Pi OS ship an older Node: untar the [prebuilt binaries](https://nodejs.org/en/download) and link their `bin/node` into `~/.local/bin`;
 - run `loginctl enable-linger <user>` so the service runs without an open session.
 
 Then, from your machine:
@@ -32,4 +32,4 @@ Set it up once:
    then `chmod 600 ~/.config/bt/telegram.env`. Everyone in the chat sees `BT_URL`, so never put an Access link there.
 4. `make deploy-bot` installs and restarts `bt-bot` (`make deploy` runs it after `make deploy-app`); neither touches `telegram.env`. Without that file the bot simply doesn't run.
 
-Only messages and buttons from `CHAT_ID` are acted on, so anyone in that chat can switch bt off. Commands sent while the bot is down are dropped when it starts. If a panel is left without buttons (say the network failed mid-press), send `/bt` for a new one. `make deploy` and `make deploy-app` restart bt, and a host reboot starts it, even after Off.
+Only messages and buttons from `CHAT_ID` are acted on, so anyone in that chat can switch bt off. Commands sent while the bot is down are dropped when it starts. If a panel is left without buttons (say the network failed mid-press), send `/bt` for a new one. `make deploy` and `make deploy-app` restart bt, and a host reboot starts it, even after Off. If bt keeps failing to start (say a tool is missing), systemd gives up after 5 tries; fix the cause, then press **On**, run `make deploy-app` or `systemctl --user reset-failed bt && systemctl --user restart bt`.

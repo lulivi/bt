@@ -986,6 +986,34 @@ async fn stopping_bt_saves_the_plays_in_progress() {
 }
 
 #[test]
+fn refuses_to_start_without_ffmpeg_or_the_js_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-yt-dlp.sh");
+    for (var, value, named) in [
+        ("BT_JS_RUNTIME", "deno", "BT_JS_RUNTIME"),
+        ("BT_FFMPEG", "/nonexistent/ffmpeg", "BT_FFMPEG"),
+        ("FAKE_YTDLP_OLD", "1", "BT_YTDLP"),
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_bt"))
+            .env_remove("BT_CONFIG")
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_DATA_HOME", dir.path())
+            .env("BT_ADDR", "127.0.0.1:0")
+            .env("BT_YTDLP", fake)
+            .env(var, value)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{var}: {stderr}");
+        assert!(stderr.contains(named), "{var}: {stderr}");
+        assert!(
+            !dir.path().join("bt").exists(),
+            "{var}: files set up before the check"
+        );
+    }
+}
+
+#[test]
 fn runs_from_a_config_file_alone() {
     let bt = Bt::start_with_config(
         2,
