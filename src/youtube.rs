@@ -87,11 +87,13 @@ impl YtDlp {
 }
 
 /// Checks that yt-dlp runs and finds [`YtDlp::js_runtime`], from the `JS runtimes:` line of
-/// `yt-dlp -v`. Without that line, it warns and lets bt start.
+/// `yt-dlp -v`. Without that line, it warns and lets bt start, unless yt-dlp is too old to know
+/// the runtime options.
 ///
 /// # Errors
 ///
-/// Fails, naming the setting, if yt-dlp can't be started or finds no JavaScript runtime.
+/// Fails, naming the setting, if yt-dlp can't be started, rejects an option or finds no
+/// JavaScript runtime.
 pub async fn check(ytdlp: &YtDlp) -> anyhow::Result<()> {
     let out = ytdlp
         .command()
@@ -119,6 +121,11 @@ pub async fn check(ytdlp: &YtDlp) -> anyhow::Result<()> {
             )
         }
         Some(found) => tracing::info!("yt-dlp's JavaScript runtime: {found}"),
+        None if stderr.contains("no such option") => bail!(
+            "{} is too old for bt; update it or point ytdlp / BT_YTDLP at a newer one: {}",
+            ytdlp.bin,
+            stderr.trim()
+        ),
         None => tracing::warn!(
             "can't tell whether yt-dlp finds the JavaScript runtime {:?}: {}",
             ytdlp.js_runtime,

@@ -992,6 +992,7 @@ fn refuses_to_start_without_ffmpeg_or_the_js_runtime() {
     for (var, value, named) in [
         ("BT_JS_RUNTIME", "deno", "BT_JS_RUNTIME"),
         ("BT_FFMPEG", "/nonexistent/ffmpeg", "BT_FFMPEG"),
+        ("FAKE_YTDLP_OLD", "1", "BT_YTDLP"),
     ] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_bt"))
             .env_remove("BT_CONFIG")

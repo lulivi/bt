@@ -10,9 +10,15 @@
 #   yt-dlp -f bestaudio -o <tmpl> --print … -- <id> → writes a sine wave, prints its path
 # The ID "unavailable" fails like a removed video.
 # FAKE_YTDLP_LOG: every call is appended here. FAKE_YTDLP_SECONDS: audio length (default 2).
+# FAKE_YTDLP_OLD: when set, rejects the runtime options like a yt-dlp that predates them.
 # FAKE_YTDLP_RELEASE: when set, an audio download waits for a file named after its ID here.
 set -eu
 prev_arg=
+
+if [ -n "${FAKE_YTDLP_OLD:-}" ]; then
+  echo "yt-dlp: error: no such option: --no-js-runtimes" >&2
+  exit 2
+fi
 
 runtime=${FAKE_YTDLP_JS_RUNTIME:-node}
 if [ "$#" -eq 4 ] && [ "$4" = -v ]; then
