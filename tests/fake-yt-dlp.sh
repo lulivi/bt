@@ -8,10 +8,12 @@
 #   yt-dlp --no-js-runtimes --js-runtimes <r> -v    → reports the runtime (or none) like yt-dlp
 #   yt-dlp -J --no-playlist -- <id>                 → metadata JSON
 #   yt-dlp -f bestaudio -o <tmpl> --print … -- <id> → writes a sine wave, prints its path
+#   yt-dlp -f bestaudio … --load-info-json <file>   → the same, for the ID in that metadata JSON
 # The ID "unavailable" fails like a removed video.
 # FAKE_YTDLP_LOG: every call is appended here. FAKE_YTDLP_SECONDS: audio length (default 2).
 # FAKE_YTDLP_OLD: when set, rejects the runtime options like a yt-dlp that predates them.
 # FAKE_YTDLP_RELEASE: when set, an audio download waits for a file named after its ID here.
+# FAKE_YTDLP_STALE: when set, downloads with --load-info-json fail like expired URLs.
 set -eu
 prev_arg=
 
@@ -42,12 +44,20 @@ fi
 
 mode=download
 out=
+info=
 for arg in "$@"; do
-  case "$prev_arg" in -o) out=$arg ;; esac
+  case "$prev_arg" in -o) out=$arg ;; --load-info-json) info=$arg ;; esac
   case "$arg" in -J) mode=metadata ;; esac
   prev_arg=$arg
   id=$arg
 done
+if [ -n "$info" ]; then
+  if [ -n "${FAKE_YTDLP_STALE:-}" ]; then
+    echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2
+    exit 1
+  fi
+  id=$(sed -n 's/^{"id": "\([^"]*\)".*/\1/p' "$info")
+fi
 
 if [ "$id" = unavailable ]; then
   echo "ERROR: [youtube] $id: Video unavailable" >&2

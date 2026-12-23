@@ -7,7 +7,7 @@ Each setting also has a `BT_*` environment variable, which overrides it.
 | Key | Variable | Default | Meaning |
 |---|---|---|---|
 | `addr` | `BT_ADDR` | `127.0.0.1:3000` | Address the app listens on |
-| `cache_dir` | `BT_CACHE_DIR` | `~/.local/share/bt/cache` | Downloaded audio; safe to delete, songs download again |
+| `cache_dir` | `BT_CACHE_DIR` | `~/.local/share/bt/cache` | Downloaded audio, and each song's metadata until its audio is downloaded; safe to delete, songs download again |
 | `cache_max_mb` | `BT_CACHE_MAX_MB` | `1024` | Audio cache budget in MiB |
 | `download_concurrency` | `BT_DOWNLOAD_CONCURRENCY` | `1` | Maximum simultaneous song downloads |
 | `state_file` | `BT_STATE_FILE` | `~/.local/share/bt/state.json` | The queue, saved after every change and restored (paused) on startup |

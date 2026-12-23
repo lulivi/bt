@@ -4,6 +4,7 @@
 //! Everything YouTube: turning pasted links into video IDs, and running yt-dlp on those IDs.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
@@ -135,14 +136,31 @@ pub async fn check(ytdlp: &YtDlp) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Fetches a Song's metadata: `yt-dlp -J --no-playlist -- <id>`.
+/// The end of an info JSON's file name in the cache, after the Song's ID.
+pub const INFO_JSON: &str = ".info.json";
+
+/// How long an info JSON's audio URLs are trusted; YouTube's expire after 6 h.
+const INFO_JSON_MAX_AGE: Duration = Duration::from_secs(5 * 60 * 60);
+
+/// Returns where the Song's info JSON is kept in `cache`.
+fn info_json(cache: &Path, id: &str) -> PathBuf {
+    cache.join(format!("{id}{INFO_JSON}"))
+}
+
+/// Fetches a Song's metadata, `yt-dlp -J --no-playlist -- <id>`, and keeps yt-dlp's output in
+/// `cache` so [`download`] can skip solving YouTube's challenge again.
 ///
 /// # Errors
 ///
 /// Fails if yt-dlp does, or its output can't be parsed.
-pub async fn metadata(ytdlp: &YtDlp, id: &str) -> anyhow::Result<Metadata> {
+pub async fn metadata(ytdlp: &YtDlp, cache: &Path, id: &str) -> anyhow::Result<Metadata> {
     let out = run(ytdlp.command().args(["-J", "--no-playlist", "--", id])).await?;
-    parse_metadata(&out).context("parsing yt-dlp metadata")
+    let metadata = parse_metadata(&out).context("parsing yt-dlp metadata")?;
+    let info = info_json(cache, id);
+    if let Err(error) = std::fs::write(&info, &out) {
+        tracing::warn!("writing {}: {error}", info.display());
+    }
+    Ok(metadata)
 }
 
 /// Reads the Song's metadata from yt-dlp's JSON output.
@@ -178,21 +196,67 @@ fn parse_metadata(json: &[u8]) -> serde_json::Result<Metadata> {
 
 /// Downloads a Song's audio into `cache` and returns the file to play.
 ///
+/// Uses the info JSON [`metadata`] kept if it is fresh, then once more without it if that fails,
+/// and removes it.
+///
 /// # Errors
 ///
 /// Fails if yt-dlp does, or it doesn't produce the file it reports.
 pub async fn download(ytdlp: &YtDlp, cache: &Path, id: &str) -> anyhow::Result<PathBuf> {
+    let info = info_json(cache, id);
+    let fresh = std::fs::metadata(&info)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < INFO_JSON_MAX_AGE);
+    let from_info = if fresh {
+        fetch(ytdlp, cache, id, Some(&info))
+            .await
+            .inspect_err(|error| {
+                tracing::warn!("{id}: retrying without the info JSON: {error:#}");
+            })
+            .ok()
+    } else {
+        None
+    };
+    let result = match from_info {
+        Some(file) => Ok(file),
+        None => fetch(ytdlp, cache, id, None).await,
+    };
+    if let Err(error) = std::fs::remove_file(&info)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("removing {}: {error}", info.display());
+    }
+    result
+}
+
+/// Downloads a Song's audio into `cache` from its `info` JSON, else from YouTube by its ID, and
+/// returns the file to play.
+///
+/// # Errors
+///
+/// Fails if yt-dlp does, or it doesn't produce the file it reports.
+async fn fetch(
+    ytdlp: &YtDlp,
+    cache: &Path,
+    id: &str,
+    info: Option<&Path>,
+) -> anyhow::Result<PathBuf> {
     let staging = tempfile::Builder::new()
         .prefix(DOWNLOAD_PREFIX)
         .tempdir_in(cache)
         .context("creating audio staging directory")?;
     let template = staging.path().join(format!("{id}.%(ext)s"));
-    let out = run(ytdlp
-        .command()
-        .args(["-f", "bestaudio", "-o"])
+    let mut cmd = ytdlp.command();
+    cmd.args(["-f", "bestaudio", "-o"])
         .arg(template)
-        .args(["--print", "after_move:filepath", "--", id]))
-    .await?;
+        .args(["--print", "after_move:filepath"]);
+    match info {
+        Some(info) => cmd.arg("--load-info-json").arg(info),
+        None => cmd.args(["--", id]),
+    };
+    let out = run(&mut cmd).await?;
     let out = String::from_utf8(out).context("yt-dlp printed a non-UTF-8 path")?;
     let reported = Path::new(out.lines().last().unwrap_or_default().trim());
     let name = reported

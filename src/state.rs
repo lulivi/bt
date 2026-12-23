@@ -304,8 +304,9 @@ pub fn spawn(
             for id in actor.metadata_jobs() {
                 actor.describing.insert(id.clone());
                 let ytdlp = config.ytdlp.clone();
+                let cache = config.cache_dir.clone();
                 metadata.push(async move {
-                    let result = youtube::metadata(&ytdlp, &id).await;
+                    let result = youtube::metadata(&ytdlp, &cache, &id).await;
                     (id, result)
                 });
             }
